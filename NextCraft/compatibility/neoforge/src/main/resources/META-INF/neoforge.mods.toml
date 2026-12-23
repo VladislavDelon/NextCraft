@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="nextcraft"
+version="0.1.0"
+displayName="NextCraft Engine"
+description='''
+Stage 2.5 NeoForge integration prototype for the NextCraft native bridge.
+'''
+
+[[dependencies.nextcraft]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.238,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.nextcraft]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="BOTH"
