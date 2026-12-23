@@ -13,6 +13,7 @@ base {
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 sourceSets.main.java.srcDir rootProject.file('bridge/java-bridge')
+sourceSets.main.java.exclude('build/**')
 
 neoForge {
     version = '21.1.238'

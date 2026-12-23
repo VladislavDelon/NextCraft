@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Default capability for NextCraft Launcher",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
