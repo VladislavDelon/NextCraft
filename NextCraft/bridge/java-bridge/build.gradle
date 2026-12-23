@@ -1,0 +1,55 @@
+plugins {
+    id 'java'
+}
+
+group = 'nextcraft'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['nextcraft']
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+def cargoRoot = rootDir
+
+tasks.register('cargoTest', Exec) {
+    workingDir = cargoRoot
+    commandLine 'cargo', 'test', '--release'
+}
+
+tasks.register('cargoBuild', Exec) {
+    workingDir = cargoRoot
+    commandLine 'cargo', 'build', '--release'
+}
+
+tasks.register('runBridge', JavaExec) {
+    dependsOn cargoBuild, compileJava
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'nextcraft.Bridge'
+    systemProperty 'java.library.path', "${cargoRoot}/target/release"
+}
+
+tasks.register('runBenchmark', JavaExec) {
+    dependsOn cargoBuild, compileJava
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'nextcraft.Bridge'
+    systemProperty 'java.library.path', "${cargoRoot}/target/release"
+    args '--bench'
+}
+
+tasks.named('check') {
+    dependsOn cargoTest, runBridge
+}

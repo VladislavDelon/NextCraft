@@ -1,0 +1,3 @@
+rootProject.name = 'nextcraft'
+include 'java-bridge'
+project(':java-bridge').projectDir = file('bridge/java-bridge')
