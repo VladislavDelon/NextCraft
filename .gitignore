@@ -1,0 +1,10 @@
+target/
+.gradle/
+build/
+out/
+*.class
+*.dll
+*.so
+*.dylib
+.idea/
+.vscode/
