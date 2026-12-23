@@ -1,6 +1,17 @@
-import type { Instance } from '../types';
+import type { GameType, Instance, InstanceStatus, LoaderType } from '../types';
 
-const LOADER_LABELS: Record<Instance['loaderType'], string> = {
+const GAME_LABELS: Record<GameType, string> = {
+  minecraft_original: 'Minecraft Original',
+  nextcraft_engine: 'NextCraft Engine',
+};
+
+const STATUS_LABELS: Record<InstanceStatus, string> = {
+  not_installed: 'Не установлена',
+  in_development: 'В разработке',
+  installed: 'Установлена',
+};
+
+const LOADER_LABELS: Record<LoaderType, string> = {
   vanilla: 'Vanilla',
   neoforge: 'NeoForge',
   fabric: 'Fabric',
@@ -9,35 +20,59 @@ const LOADER_LABELS: Record<Instance['loaderType'], string> = {
 interface Props {
   instance: Instance;
   onManage: (instance: Instance) => void;
-  onPlay?: (instance: Instance) => void;
+  onRename: (instance: Instance) => void;
+  onDuplicate: (instance: Instance) => void;
+  onDelete: (instance: Instance) => void;
 }
 
-export default function InstanceCard({ instance, onManage, onPlay }: Props) {
-  const canPlay = !instance.demo && Boolean(onPlay);
+function versionLine(instance: Instance): string {
+  if (instance.game_type === 'nextcraft_engine') {
+    return 'Собственный движок NextCraft';
+  }
+  const loader = instance.loader_type ? LOADER_LABELS[instance.loader_type] : '—';
+  const loaderVersion = instance.loader_version ? ` ${instance.loader_version}` : '';
+  return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
+}
+
+export default function InstanceCard({ instance, onManage, onRename, onDuplicate, onDelete }: Props) {
+  const isEngine = instance.game_type === 'nextcraft_engine';
   return (
     <article className="instance-card">
       <div className="instance-card__top">
         <div>
           <h3>{instance.name}</h3>
-          <p className="muted">
-            Minecraft {instance.minecraftVersion} · {LOADER_LABELS[instance.loaderType]} {instance.loaderVersion}
-          </p>
+          <p className="muted">{versionLine(instance)}</p>
         </div>
-        {instance.demo && <span className="badge badge--demo">Демо</span>}
+        <div className="instance-card__badges">
+          <span className={`badge ${isEngine ? 'badge--engine' : 'badge--original'}`}>
+            {GAME_LABELS[instance.game_type]}
+          </span>
+          <span className="badge badge--status">{STATUS_LABELS[instance.status]}</span>
+        </div>
       </div>
-      <div className="instance-card__meta mono">{instance.installDir}</div>
+      <div className="instance-card__meta mono">{instance.game_directory}</div>
       <div className="instance-card__actions">
         <button
           type="button"
           className="button button--primary"
-          disabled={!canPlay}
-          title={instance.demo ? 'Запуск будет доступен после установки Minecraft' : undefined}
-          onClick={() => onPlay?.(instance)}
+          disabled
+          title="Запуск будет доступен после установки Minecraft (Stage L4)"
         >
           Играть
         </button>
         <button type="button" className="button button--ghost" onClick={() => onManage(instance)}>
           Управление
+        </button>
+      </div>
+      <div className="instance-card__actions instance-card__actions--secondary">
+        <button type="button" className="button button--ghost button--sm" onClick={() => onRename(instance)}>
+          Переименовать
+        </button>
+        <button type="button" className="button button--ghost button--sm" onClick={() => onDuplicate(instance)}>
+          Копировать
+        </button>
+        <button type="button" className="button button--danger button--sm" onClick={() => onDelete(instance)}>
+          Удалить
         </button>
       </div>
     </article>

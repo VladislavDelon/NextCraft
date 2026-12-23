@@ -37,3 +37,7 @@ pub fn ensure_data_root() -> Result<(PathBuf, bool, Vec<String>), String> {
     }
     Ok((root, existed, created))
 }
+
+pub fn instances_dir() -> Result<PathBuf, String> {
+    Ok(data_root()?.join("instances"))
+}

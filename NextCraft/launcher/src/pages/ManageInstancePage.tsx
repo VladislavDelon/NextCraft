@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import EmptyState from '../components/EmptyState';
-import type { Instance } from '../types';
+import { updateInstanceSettings } from '../api';
+import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
 interface Props {
   instance: Instance | null;
@@ -10,15 +11,55 @@ interface Props {
 const TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
 type Tab = (typeof TABS)[number];
 
+const GAME_LABELS: Record<GameType, string> = {
+  minecraft_original: 'Minecraft Original',
+  nextcraft_engine: 'NextCraft Engine',
+};
+
+const STATUS_LABELS: Record<InstanceStatus, string> = {
+  not_installed: 'Не установлена',
+  in_development: 'В разработке',
+  installed: 'Установлена',
+};
+
+const LOADER_LABELS: Record<LoaderType, string> = {
+  vanilla: 'Vanilla',
+  neoforge: 'NeoForge',
+  fabric: 'Fabric',
+};
+
+function subtitle(instance: Instance): string {
+  if (instance.game_type === 'nextcraft_engine') {
+    return 'NextCraft Engine · профиль в разработке';
+  }
+  const loader = instance.loader_type ? LOADER_LABELS[instance.loader_type] : '—';
+  const loaderVersion = instance.loader_version ? ` ${instance.loader_version}` : '';
+  return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
+}
+
 export default function ManageInstancePage({ instance, onBack }: Props) {
   const [tab, setTab] = useState<Tab>('Моды');
+  const [current, setCurrent] = useState<Instance | null>(instance);
+  const [javaPath, setJavaPath] = useState('');
+  const [memoryMb, setMemoryMb] = useState('4096');
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  if (!instance) {
+  useEffect(() => {
+    setCurrent(instance);
+    setJavaPath(instance?.java_settings?.path ?? '');
+    setMemoryMb(String(instance?.memory_settings.memory_mb ?? 4096));
+    setMessage(null);
+    setError(null);
+  }, [instance]);
+
+  if (!current) {
     return (
       <div className="page">
         <EmptyState
           title="Сборка не выбрана"
-          description="Откройте карточку сборки на экране «Мои сборки», чтобы управлять её модами, конфигами, мирами и логами."
+          description="Откройте карточку сборки на экране «Мои сборки», чтобы управлять её данными."
           actionLabel="К сборкам"
           onAction={onBack}
         />
@@ -26,23 +67,52 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
     );
   }
 
+  const isOriginal = current.game_type === 'minecraft_original';
+  const memoryValue = Number(memoryMb);
+  const memoryValid = Number.isInteger(memoryValue) && memoryValue >= 512 && memoryValue <= 65536;
+
+  const handleSave = async () => {
+    if (!memoryValid) {
+      setError('memory_mb должен быть целым числом от 512 до 65536');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const patch: UpdateSettingsPatch = {
+        memory_settings: { memory_mb: memoryValue },
+      };
+      if (isOriginal) {
+        patch.java_settings = { path: javaPath.trim() || null };
+      }
+      const updated = await updateInstanceSettings({ id: current.id, patch });
+      setCurrent(updated);
+      setMessage('Настройки сохранены.');
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="page">
       <header className="page-header">
         <div>
-          <h1>{instance.name}</h1>
-          <p className="muted">
-            Minecraft {instance.minecraftVersion} · {instance.loaderType} {instance.loaderVersion}
-          </p>
+          <h1>{current.name}</h1>
+          <p className="muted">{subtitle(current)}</p>
         </div>
-        <button type="button" className="button button--ghost" onClick={onBack}>
-          ← К сборкам
-        </button>
+        <div className="page-header__actions">
+          <span className={`badge ${isOriginal ? 'badge--original' : 'badge--engine'}`}>
+            {GAME_LABELS[current.game_type]}
+          </span>
+          <span className="badge badge--status">{STATUS_LABELS[current.status]}</span>
+          <button type="button" className="button button--ghost" onClick={onBack}>
+            ← К сборкам
+          </button>
+        </div>
       </header>
-
-      {instance.demo && (
-        <div className="notice">Демо-сборка: содержимое вкладок не является реальными данными игры.</div>
-      )}
 
       <div className="tabs" role="tablist">
         {TABS.map((item) => (
@@ -63,41 +133,121 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
         {tab === 'Моды' && (
           <EmptyState
             title="Модов пока нет"
-            description="Управление JAR-модами, проверка зависимостей и совместимости появятся на Stage L6. Сейчас каталог Modrinth/CurseForge не подключён."
+            description={
+              isOriginal
+                ? `Моды будут управляться в ${current.game_directory}/mods после установки Minecraft.`
+                : 'Управление модами движка появится вместе с реализацией NextCraft Engine.'
+            }
           />
         )}
         {tab === 'Конфиги' && (
-          <EmptyState title="Конфиги" description="Здесь будут файлы конфигурации сборки после появления реальных instances." />
+          <EmptyState title="Конфиги" description={`Файлы конфигурации сборки: ${current.game_directory}/config.`} />
         )}
         {tab === 'Миры' && (
-          <EmptyState title="Миры" description="Сохранения будут показываться из gameDir сборки после установки Minecraft." />
+          <EmptyState title="Миры" description={`Сохранения сборки: ${current.game_directory}/saves.`} />
         )}
         {tab === 'Логи' && (
-          <EmptyState title="Логи" description="Просмотр latest.log и crash-reports появится вместе с запуском игры." />
+          <EmptyState title="Логи" description={`Логи сборки: ${current.game_directory}/logs.`} />
         )}
         {tab === 'Настройки' && (
           <div className="settings-list">
             <div className="settings-row">
-              <span>Имя</span>
-              <span className="mono">{instance.name}</span>
+              <span>ID (UUID)</span>
+              <span className="mono">{current.id}</span>
             </div>
             <div className="settings-row">
-              <span>Minecraft</span>
-              <span className="mono">{instance.minecraftVersion}</span>
+              <span>Создана</span>
+              <span className="mono">{current.created_at}</span>
             </div>
             <div className="settings-row">
-              <span>Загрузчик</span>
-              <span className="mono">
-                {instance.loaderType} {instance.loaderVersion}
-              </span>
+              <span>Обновлена</span>
+              <span className="mono">{current.updated_at}</span>
             </div>
-            <div className="settings-row">
-              <span>Папка</span>
-              <span className="mono">{instance.installDir}</span>
+
+            {isOriginal ? (
+              <>
+                <div className="field">
+                  <label htmlFor="mc-version">Версия Minecraft</label>
+                  <input id="mc-version" className="input" value={current.minecraft_version ?? ''} disabled />
+                </div>
+                <div className="field">
+                  <label htmlFor="loader-info">Загрузчик</label>
+                  <input
+                    id="loader-info"
+                    className="input"
+                    value={
+                      current.loader_type
+                        ? `${LOADER_LABELS[current.loader_type]}${current.loader_version ? ` ${current.loader_version}` : ''}`
+                        : ''
+                    }
+                    disabled
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="java-path">Путь к Java</label>
+                  <input
+                    id="java-path"
+                    className="input mono"
+                    value={javaPath}
+                    onChange={(event) => setJavaPath(event.target.value)}
+                    placeholder="Авто (Java 21 для Minecraft 1.21.1)"
+                  />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="field">
+                  <label htmlFor="engine-version">Версия движка</label>
+                  <input
+                    id="engine-version"
+                    className="input"
+                    value={current.engine_settings?.runtime_version ?? 'не назначена'}
+                    disabled
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="runtime-path">Runtime path</label>
+                  <input
+                    id="runtime-path"
+                    className="input mono"
+                    value={current.engine_settings?.runtime_path ?? ''}
+                    placeholder="Будет задан при реализации движка"
+                    disabled
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="user-data">Пользовательские данные</label>
+                  <input
+                    id="user-data"
+                    className="input mono"
+                    value={current.engine_settings?.user_data_dir ?? 'nextcraft'}
+                    disabled
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="field">
+              <label htmlFor="memory-mb">Оперативная память, MB</label>
+              <input
+                id="memory-mb"
+                className="input"
+                type="number"
+                min={512}
+                max={65536}
+                step={512}
+                value={memoryMb}
+                onChange={(event) => setMemoryMb(event.target.value)}
+              />
             </div>
-            <div className="settings-row">
-              <span>Движок</span>
-              <span className="mono">{instance.engine ?? 'standard'}</span>
+
+            {message && <p className="notice notice--ok">{message}</p>}
+            {error && <p className="notice notice--error">{error}</p>}
+
+            <div className="form__footer">
+              <button type="button" className="button button--primary" onClick={handleSave} disabled={saving || !memoryValid}>
+                {saving ? 'Сохранение…' : 'Сохранить настройки'}
+              </button>
             </div>
           </div>
         )}

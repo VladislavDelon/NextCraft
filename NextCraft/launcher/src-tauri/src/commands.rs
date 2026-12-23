@@ -1,6 +1,10 @@
 use serde::Serialize;
 use tracing::info;
 
+use crate::instances::{
+    CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, Instance, InstanceStore,
+    RenameInstanceInput, UpdateInstanceSettingsInput,
+};
 use crate::paths;
 
 #[derive(Serialize)]
@@ -65,4 +69,57 @@ pub fn ensure_data_dir() -> Result<EnsureDataDirResult, String> {
         result.created_dirs.len()
     );
     Ok(result)
+}
+
+fn instance_store() -> Result<InstanceStore, String> {
+    Ok(InstanceStore::new(paths::instances_dir()?))
+}
+
+#[tauri::command]
+pub fn list_instances() -> Result<Vec<Instance>, String> {
+    let instances = instance_store()?.list()?;
+    info!("list_instances -> {}", instances.len());
+    Ok(instances)
+}
+
+#[tauri::command]
+pub fn get_instance(id: String) -> Result<Instance, String> {
+    let instance = instance_store()?.get(&id)?;
+    info!("get_instance -> {} ({})", instance.id, instance.name);
+    Ok(instance)
+}
+
+#[tauri::command]
+pub fn create_instance(input: CreateInstanceInput) -> Result<Instance, String> {
+    let instance = instance_store()?.create(input)?;
+    info!("create_instance -> {} ({})", instance.id, instance.name);
+    Ok(instance)
+}
+
+#[tauri::command]
+pub fn rename_instance(input: RenameInstanceInput) -> Result<Instance, String> {
+    let instance = instance_store()?.rename(input)?;
+    info!("rename_instance -> {} ({})", instance.id, instance.name);
+    Ok(instance)
+}
+
+#[tauri::command]
+pub fn duplicate_instance(input: DuplicateInstanceInput) -> Result<Instance, String> {
+    let instance = instance_store()?.duplicate(input)?;
+    info!("duplicate_instance -> {} ({})", instance.id, instance.name);
+    Ok(instance)
+}
+
+#[tauri::command]
+pub fn delete_instance(input: DeleteInstanceInput) -> Result<(), String> {
+    instance_store()?.delete(input)?;
+    info!("delete_instance -> ok");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_instance_settings(input: UpdateInstanceSettingsInput) -> Result<Instance, String> {
+    let instance = instance_store()?.update_settings(input)?;
+    info!("update_instance_settings -> {}", instance.id);
+    Ok(instance)
 }

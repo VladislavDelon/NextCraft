@@ -1,16 +1,72 @@
 export type View = 'instances' | 'new' | 'manage' | 'settings';
 
+export type GameType = 'minecraft_original' | 'nextcraft_engine';
 export type LoaderType = 'vanilla' | 'neoforge' | 'fabric';
+export type InstanceStatus = 'not_installed' | 'in_development' | 'installed';
+
+export interface JavaSettings {
+  path: string | null;
+}
+
+export interface MemorySettings {
+  memory_mb: number;
+}
+
+export interface EngineSettings {
+  runtime_version: string | null;
+  runtime_path: string | null;
+  user_data_dir: string;
+}
 
 export interface Instance {
+  schema_version: number;
   id: string;
   name: string;
-  minecraftVersion: string;
-  loaderType: LoaderType;
-  loaderVersion: string;
-  installDir: string;
-  engine?: 'standard' | 'nextcraft';
-  demo?: boolean;
+  game_type: GameType;
+  minecraft_version: string | null;
+  loader_type: LoaderType | null;
+  loader_version: string | null;
+  status: InstanceStatus;
+  game_directory: string;
+  java_settings: JavaSettings | null;
+  memory_settings: MemorySettings;
+  engine_settings: EngineSettings | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateInstanceInput {
+  name: string;
+  game_type: GameType;
+  minecraft_version: string | null;
+  loader_type: LoaderType | null;
+  loader_version: string | null;
+}
+
+export interface RenameInstanceInput {
+  id: string;
+  name: string;
+}
+
+export interface DuplicateInstanceInput {
+  id: string;
+  new_name: string | null;
+}
+
+export interface DeleteInstanceInput {
+  id: string;
+  confirm_name: string;
+}
+
+export interface UpdateSettingsPatch {
+  java_settings?: JavaSettings | null;
+  memory_settings?: MemorySettings | null;
+  engine_settings?: EngineSettings | null;
+}
+
+export interface UpdateInstanceSettingsInput {
+  id: string;
+  patch: UpdateSettingsPatch;
 }
 
 export interface AppInfo {
