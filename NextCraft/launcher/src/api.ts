@@ -1,14 +1,18 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
+  AuthStatus,
   CreateInstanceInput,
   DataDirInfo,
   DeleteInstanceInput,
+  DevicePrompt,
   DuplicateInstanceInput,
   EnsureDataDirResult,
+  GameStatus,
   InstallState,
   Instance,
   JavaInfo,
+  LaunchInfo,
   RenameInstanceInput,
   UpdateInstanceSettingsInput,
   VerifyReport,
@@ -92,4 +96,40 @@ export function verifyInstance(instanceId: string): Promise<VerifyReport> {
 
 export function startJavaInstall(): Promise<string> {
   return invoke<string>('start_java_install');
+}
+
+export function authStatus(): Promise<AuthStatus> {
+  return invoke<AuthStatus>('auth_status');
+}
+
+export function beginMicrosoftLogin(): Promise<DevicePrompt> {
+  return invoke<DevicePrompt>('begin_microsoft_login');
+}
+
+export function cancelMicrosoftLogin(): Promise<boolean> {
+  return invoke<boolean>('cancel_microsoft_login');
+}
+
+export function microsoftLogout(): Promise<void> {
+  return invoke<void>('microsoft_logout');
+}
+
+export function openLoginPage(): Promise<void> {
+  return invoke<void>('open_login_page');
+}
+
+export function launchGame(instanceId: string): Promise<LaunchInfo> {
+  return invoke<LaunchInfo>('launch_game', { instanceId });
+}
+
+export function gameStatus(instanceId: string): Promise<GameStatus | null> {
+  return invoke<GameStatus | null>('game_status', { instanceId });
+}
+
+export function stopGame(instanceId: string): Promise<boolean> {
+  return invoke<boolean>('stop_game', { instanceId });
+}
+
+export function openGameLog(instanceId: string): Promise<string> {
+  return invoke<string>('open_game_log', { instanceId });
 }

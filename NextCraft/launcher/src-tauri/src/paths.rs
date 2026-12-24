@@ -49,3 +49,7 @@ pub fn shared_dir() -> Result<PathBuf, String> {
 pub fn java_dir() -> Result<PathBuf, String> {
     Ok(shared_dir()?.join("java"))
 }
+
+pub fn config_file() -> Result<PathBuf, String> {
+    Ok(data_root()?.join("config.json"))
+}

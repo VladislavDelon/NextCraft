@@ -23,6 +23,7 @@ walkdir = "2"
 ureq = { version = "2", features = ["tls", "json", "gzip"] }
 sha1 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+keyring = "3"
 
 [dev-dependencies]
 tempfile = "3"

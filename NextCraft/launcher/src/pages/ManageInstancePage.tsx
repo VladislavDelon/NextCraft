@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import EmptyState from '../components/EmptyState';
 import InstallPanel from '../components/InstallPanel';
+import LaunchPanel from '../components/LaunchPanel';
 import { updateInstanceSettings } from '../api';
 import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
@@ -153,7 +154,10 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
           <EmptyState title="Логи" description={`Логи сборки: ${current.game_directory}/logs.`} />
         )}
         {tab === 'Установка' && isOriginal && (
-          <InstallPanel instance={current} onInstanceUpdated={setCurrent} />
+          <>
+            <InstallPanel instance={current} onInstanceUpdated={setCurrent} />
+            <LaunchPanel instance={current} />
+          </>
         )}
         {tab === 'Настройки' && (
           <div className="settings-list">

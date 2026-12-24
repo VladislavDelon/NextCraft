@@ -843,3 +843,19 @@ select {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.device-login {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.device-login__code {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  font-size: 1.15rem;
+  letter-spacing: 0.12em;
+}

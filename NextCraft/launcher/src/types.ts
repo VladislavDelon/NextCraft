@@ -124,3 +124,42 @@ export interface VerifyReport {
   corrupt: number;
   ok: boolean;
 }
+
+export interface DevicePrompt {
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete: string | null;
+  expires_in: number;
+  interval: number;
+}
+
+export interface MinecraftProfile {
+  name: string;
+  uuid: string;
+}
+
+export type AuthPhase = 'signed_out' | 'awaiting' | 'signed_in' | 'error';
+
+export interface AuthStatus {
+  phase: AuthPhase;
+  prompt: DevicePrompt | null;
+  profile: MinecraftProfile | null;
+  error: string | null;
+  has_stored_session: boolean;
+}
+
+export interface LaunchInfo {
+  instance_id: string;
+  pid: number;
+  log_path: string;
+}
+
+export interface GameStatus {
+  instance_id: string;
+  running: boolean;
+  pid: number | null;
+  state: string;
+  exit_code: number | null;
+  started_at: string | null;
+  log_path: string | null;
+}

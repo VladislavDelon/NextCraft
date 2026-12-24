@@ -101,7 +101,7 @@ fn build_agent(read_timeout_secs: u64) -> Agent {
         .build()
 }
 
-fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);
     if path.is_absolute()
         || !path

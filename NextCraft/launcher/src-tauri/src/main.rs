@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod auth;
 mod commands;
 mod download;
 mod installer;
 mod instances;
 mod java;
+mod launch;
 mod minecraft;
 mod paths;
 
@@ -17,8 +19,12 @@ fn main() {
         .init();
 
     let data_root = paths::data_root().expect("failed to resolve data root");
+    let auth_manager = auth::AuthManager::with_keyring(auth::resolve_client_id());
+    auth_manager.restore();
     tauri::Builder::default()
-        .manage(installer::InstallManager::new(data_root))
+        .manage(installer::InstallManager::new(data_root.clone()))
+        .manage(launch::LaunchManager::new(data_root.clone()))
+        .manage(auth_manager)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
             commands::get_data_dir,
@@ -40,6 +46,15 @@ fn main() {
             commands::cancel_install,
             commands::verify_instance,
             commands::start_java_install,
+            commands::auth_status,
+            commands::begin_microsoft_login,
+            commands::cancel_microsoft_login,
+            commands::microsoft_logout,
+            commands::open_login_page,
+            commands::launch_game,
+            commands::game_status,
+            commands::stop_game,
+            commands::open_game_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

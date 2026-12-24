@@ -2,12 +2,14 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tracing::info;
 
+use crate::auth::{AuthManager, AuthStatus, DevicePrompt};
 use crate::installer::{InstallManager, InstallState, VerifyReport};
 use crate::instances::{
     CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, Instance, InstanceStore,
     RenameInstanceInput, UpdateInstanceSettingsInput,
 };
 use crate::java::{self, JavaInfo};
+use crate::launch::{GameStatus, LaunchInfo, LaunchManager};
 use crate::minecraft;
 use crate::paths;
 use ureq::Agent;
@@ -225,4 +227,128 @@ pub fn start_java_install(manager: State<'_, InstallManager>) -> Result<String, 
     let job_id = manager.start_java_install()?;
     info!("start_java_install -> job {job_id}");
     Ok(job_id)
+}
+
+#[tauri::command]
+pub fn auth_status(auth: State<'_, AuthManager>) -> AuthStatus {
+    auth.status()
+}
+
+#[tauri::command]
+pub fn begin_microsoft_login(auth: State<'_, AuthManager>) -> Result<DevicePrompt, String> {
+    let prompt = auth.begin_device_login()?;
+    info!("begin_microsoft_login -> user_code {}", prompt.user_code);
+    Ok(prompt)
+}
+
+#[tauri::command]
+pub fn cancel_microsoft_login(auth: State<'_, AuthManager>) -> bool {
+    auth.cancel_device_login()
+}
+
+#[tauri::command]
+pub fn microsoft_logout(auth: State<'_, AuthManager>) -> Result<(), String> {
+    auth.logout()?;
+    info!("microsoft_logout -> ok");
+    Ok(())
+}
+
+/// Opens the Microsoft sign-in page shown by the device-code flow. The URL is
+/// taken from the pending prompt stored in the backend, never from the
+/// frontend, and is restricted to official Microsoft domains.
+#[tauri::command]
+pub fn open_login_page(auth: State<'_, AuthManager>) -> Result<(), String> {
+    let status = auth.status();
+    let uri = status
+        .prompt
+        .map(|prompt| prompt.verification_uri_complete.unwrap_or(prompt.verification_uri))
+        .ok_or_else(|| "no sign-in in progress".to_string())?;
+    let allowed = uri.starts_with("https://www.microsoft.com/")
+        || uri.starts_with("https://login.live.com/")
+        || uri.starts_with("https://login.microsoftonline.com/");
+    if !allowed {
+        return Err("refusing to open non-Microsoft URL".to_string());
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "", &uri])
+            .spawn()
+            .map_err(|error| format!("failed to open browser: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&uri)
+            .spawn()
+            .map_err(|error| format!("failed to open browser: {error}"))?;
+    }
+    info!("open_login_page -> opened Microsoft sign-in page");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn launch_game(
+    instance_id: String,
+    installs: State<'_, InstallManager>,
+    launches: State<'_, LaunchManager>,
+    auth: State<'_, AuthManager>,
+) -> Result<LaunchInfo, String> {
+    let report = installs.verify_instance(&instance_id)?;
+    if !report.ok {
+        return Err(format!(
+            "installed files failed verification (missing={}, corrupt={}); reinstall Minecraft",
+            report.missing, report.corrupt
+        ));
+    }
+    let session = auth.session()?;
+    let info = launches.launch(&instance_id, &session)?;
+    info!("launch_game -> pid {} for {}", info.pid, instance_id);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn game_status(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Option<GameStatus> {
+    launches.status(&instance_id)
+}
+
+#[tauri::command]
+pub fn stop_game(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<bool, String> {
+    let stopped = launches.stop(&instance_id)?;
+    info!("stop_game -> {} for {}", stopped, instance_id);
+    Ok(stopped)
+}
+
+#[tauri::command]
+pub fn open_game_log(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    let path = launches.log_path(&instance_id)?;
+    if !path.exists() {
+        return Err("game log does not exist yet".to_string());
+    }
+    let path_string = path.display().to_string();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "", &path_string])
+            .spawn()
+            .map_err(|error| format!("failed to open log: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path_string)
+            .spawn()
+            .map_err(|error| format!("failed to open log: {error}"))?;
+    }
+    info!("open_game_log -> {}", path_string);
+    Ok(path_string)
 }

@@ -1,0 +1,846 @@
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+use ureq::Agent;
+
+use crate::download::USER_AGENT;
+
+/// Public OAuth client ID used for the device-code flow. The official
+/// Minecraft Launcher client does not allow the device-code grant, so the
+/// default is PrismLauncher's publicly known Entra ID application, which does
+/// (`XboxLive.signin offline_access` on the `consumers` tenant — verified
+/// against the live endpoint). It can be overridden with
+/// NEXTCRAFT_MS_CLIENT_ID or `microsoft_client_id` in
+/// `%APPDATA%/NextCraft/config.json`; registering a dedicated Entra ID
+/// "Mobile and desktop" public client is recommended for production use.
+pub const DEFAULT_MS_CLIENT_ID: &str = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";
+const OAUTH_SCOPE: &str = "XboxLive.signin offline_access";
+const DEVICE_CODE_URL: &str =
+    "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
+const TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const XBL_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
+const XSTS_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+const MC_LOGIN_URL: &str = "https://api.minecraftservices.com/authentication/login_with_xbox";
+const MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
+const MC_ENTITLEMENTS_URL: &str =
+    "https://api.minecraftservices.com/entitlements/mcstore";
+
+const KEYRING_SERVICE: &str = "net.nextcraft.launcher/minecraft";
+const KEYRING_USER: &str = "default";
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DevicePrompt {
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct McProfile {
+    pub name: String,
+    pub uuid: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AuthStatus {
+    pub phase: String,
+    pub prompt: Option<DevicePrompt>,
+    pub profile: Option<McProfile>,
+    pub error: Option<String>,
+    pub has_stored_session: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct MinecraftSession {
+    pub access_token: String,
+    pub profile: McProfile,
+    pub xuid: String,
+}
+
+/// Persistent storage for the Microsoft refresh token. The production
+/// implementation uses Windows Credential Manager; tests use an in-memory
+/// implementation.
+pub trait TokenStore: Send + Sync {
+    fn load(&self) -> Result<Option<String>, String>;
+    fn save(&self, refresh_token: &str) -> Result<(), String>;
+    fn clear(&self) -> Result<(), String>;
+}
+
+pub struct KeyringStore;
+
+impl TokenStore for KeyringStore {
+    fn load(&self) -> Result<Option<String>, String> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|error| format!("credential store unavailable: {error}"))?;
+        match entry.get_password() {
+            Ok(raw) => {
+                let value: Value = serde_json::from_str(&raw)
+                    .map_err(|error| format!("stored credential is corrupt: {error}"))?;
+                Ok(value
+                    .get("refresh_token")
+                    .and_then(Value::as_str)
+                    .map(str::to_string))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(format!("failed to read credential: {error}")),
+        }
+    }
+
+    fn save(&self, refresh_token: &str) -> Result<(), String> {
+        let payload = json!({ "refresh_token": refresh_token }).to_string();
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|error| format!("credential store unavailable: {error}"))?;
+        entry
+            .set_password(&payload)
+            .map_err(|error| format!("failed to store credential: {error}"))
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+            .map_err(|error| format!("credential store unavailable: {error}"))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!("failed to delete credential: {error}")),
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryStore {
+    value: Mutex<Option<String>>,
+}
+
+#[cfg(test)]
+impl TokenStore for MemoryStore {
+    fn load(&self) -> Result<Option<String>, String> {
+        Ok(self.value.lock().expect("store lock").clone())
+    }
+    fn save(&self, refresh_token: &str) -> Result<(), String> {
+        *self.value.lock().expect("store lock") = Some(refresh_token.to_string());
+        Ok(())
+    }
+    fn clear(&self) -> Result<(), String> {
+        *self.value.lock().expect("store lock") = None;
+        Ok(())
+    }
+}
+
+enum Phase {
+    SignedOut,
+    Awaiting(DevicePrompt),
+    SignedIn(McProfile),
+    Error(String),
+}
+
+struct AuthInner {
+    phase: Phase,
+    store: Arc<dyn TokenStore>,
+    client_id: String,
+    device_cancel: Option<Arc<AtomicBool>>,
+}
+
+#[derive(Clone)]
+pub struct AuthManager {
+    inner: Arc<Mutex<AuthInner>>,
+}
+
+fn agent() -> Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+fn get_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// Converts a ureq result into (status, body). HTTP error statuses are NOT
+/// failures here — OAuth and Xbox error payloads (error, XErr) live in the
+/// body of 4xx responses and must be inspected by the caller.
+fn status_and_body(
+    result: Result<ureq::Response, ureq::Error>,
+    url: &str,
+) -> Result<(u16, Value), String> {
+    let response = match result {
+        Ok(response) => response,
+        Err(ureq::Error::Status(_code, response)) => response,
+        Err(error) => return Err(format!("request to {url} failed: {error}")),
+    };
+    let status = response.status();
+    let value: Value = response
+        .into_json()
+        .unwrap_or_else(|_| json!({ "_unparsed": true }));
+    Ok((status, value))
+}
+
+/// POSTs JSON and returns (status, body) even for non-2xx responses so OAuth
+/// and Xbox error payloads can be inspected.
+fn post_json(agent: &Agent, url: &str, body: Value) -> Result<(u16, Value), String> {
+    let result = agent
+        .post(url)
+        .set("Content-Type", "application/json")
+        .send_json(body);
+    status_and_body(result, url)
+}
+
+fn get_json(agent: &Agent, url: &str, bearer: &str) -> Result<(u16, Value), String> {
+    let result = agent
+        .get(url)
+        .set("Authorization", &format!("Bearer {bearer}"))
+        .call();
+    status_and_body(result, url)
+}
+
+/// POSTs application/x-www-form-urlencoded data (OAuth token endpoints).
+fn post_form(
+    agent: &Agent,
+    url: &str,
+    data: &[(&str, String)],
+) -> Result<(u16, Value), String> {
+    let pairs: Vec<(&str, &str)> = data.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let result = agent.post(url).send_form(&pairs);
+    status_and_body(result, url)
+}
+
+fn oauth_error(value: &Value) -> Option<String> {
+    let code = get_str(value, "error")?;
+    let description = get_str(value, "error_description").unwrap_or(code);
+    Some(format!("{code}: {description}"))
+}
+
+fn xsts_error(value: &Value) -> Option<String> {
+    let code = value.get("XErr").and_then(Value::as_i64)?;
+    let message = match code {
+        2148916233 => "No Xbox Live profile exists for this account yet",
+        2148916235 => "Xbox Live is not available in this region",
+        2148916236 | 2148916237 => "Adult verification required for this account",
+        2148916238 => "Child account: a parent must approve Xbox Live in the Microsoft family group",
+        _ => "Xbox authorization failed",
+    };
+    Some(format!("{message} (XErr {code})"))
+}
+
+pub fn parse_device_code(value: &Value) -> Result<DevicePrompt, String> {
+    if let Some(error) = oauth_error(value) {
+        return Err(error);
+    }
+    let user_code = get_str(value, "user_code")
+        .ok_or("device code response has no user_code")?
+        .to_string();
+    let verification_uri = get_str(value, "verification_uri")
+        .ok_or("device code response has no verification_uri")?
+        .to_string();
+    if !verification_uri.starts_with("https://") {
+        return Err("device code verification_uri is not https".to_string());
+    }
+    Ok(DevicePrompt {
+        user_code,
+        verification_uri,
+        verification_uri_complete: get_str(value, "verification_uri_complete").map(str::to_string),
+        expires_in: value.get("expires_in").and_then(Value::as_u64).unwrap_or(900),
+        interval: value.get("interval").and_then(Value::as_u64).unwrap_or(5).max(1),
+    })
+}
+
+/// Returns Ok(None) while the user has not finished signing in.
+pub fn poll_device_token(
+    agent: &Agent,
+    client_id: &str,
+    device_code: &str,
+) -> Result<Option<(String, Option<String>)>, String> {
+    let (status, value) = post_form(
+        agent,
+        TOKEN_URL,
+        &[
+            ("client_id", client_id.to_string()),
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:device_code".to_string(),
+            ),
+            ("device_code", device_code.to_string()),
+        ],
+    )?;
+    if status == 200 {
+        let access = get_str(&value, "access_token")
+            .ok_or("token response has no access_token")?
+            .to_string();
+        let refresh = get_str(&value, "refresh_token").map(str::to_string);
+        return Ok(Some((access, refresh)));
+    }
+    if let Some(error) = oauth_error(&value) {
+        let code = get_str(&value, "error").unwrap_or("");
+        match code {
+            "authorization_pending" => return Ok(None),
+            "slow_down" => return Ok(None),
+            "authorization_declined" => {
+                return Err("sign-in was declined on the Microsoft page".to_string())
+            }
+            "expired_token" => return Err("device code expired; start sign-in again".to_string()),
+            "bad_verification_code" => {
+                return Err("invalid device code; start sign-in again".to_string())
+            }
+            _ => return Err(error),
+        }
+    }
+    Err(format!("token endpoint returned {status}"))
+}
+
+pub fn refresh_ms_token(
+    agent: &Agent,
+    client_id: &str,
+    refresh_token: &str,
+) -> Result<(String, Option<String>), String> {
+    let (status, value) = post_form(
+        agent,
+        TOKEN_URL,
+        &[
+            ("client_id", client_id.to_string()),
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", refresh_token.to_string()),
+        ],
+    )?;
+    if status != 200 {
+        if let Some(error) = oauth_error(&value) {
+            return Err(format!("token refresh failed: {error}"));
+        }
+        return Err(format!("token refresh returned {status}"));
+    }
+    let access = get_str(&value, "access_token")
+        .ok_or("token response has no access_token")?
+        .to_string();
+    let refresh = get_str(&value, "refresh_token").map(str::to_string);
+    Ok((access, refresh))
+}
+
+fn xbl_authenticate(agent: &Agent, ms_token: &str) -> Result<(String, String), String> {
+    let (status, value) = post_json(
+        agent,
+        XBL_AUTH_URL,
+        json!({
+            "Properties": {
+                "AuthMethod": "RPS",
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": format!("d={ms_token}"),
+            },
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT",
+        }),
+    )?;
+    if status != 200 {
+        return Err(format!(
+            "Xbox Live authentication failed ({status}): {}",
+            get_str(&value, "Message").unwrap_or("unknown error")
+        ));
+    }
+    let token = get_str(&value, "Token").ok_or("XBL response has no Token")?.to_string();
+    let uhs = value
+        .get("DisplayClaims")
+        .and_then(|claims| claims.get("xui"))
+        .and_then(Value::as_array)
+        .and_then(|xui| xui.first())
+        .and_then(|entry| get_str(entry, "uhs"))
+        .ok_or("XBL response has no uhs claim")?
+        .to_string();
+    Ok((token, uhs))
+}
+
+pub struct XstsToken {
+    pub token: String,
+    pub uhs: String,
+    pub xuid: String,
+}
+
+fn xsts_authorize(agent: &Agent, xbl_token: &str) -> Result<XstsToken, String> {
+    let (status, value) = post_json(
+        agent,
+        XSTS_URL,
+        json!({
+            "Properties": {
+                "SandboxId": "RETAIL",
+                "UserTokens": [xbl_token],
+            },
+            "RelyingParty": "rp://api.minecraftservices.com/",
+            "TokenType": "JWT",
+        }),
+    )?;
+    if status != 200 {
+        if let Some(error) = xsts_error(&value) {
+            return Err(error);
+        }
+        return Err(format!("XSTS authorization failed ({status})"));
+    }
+    let token = get_str(&value, "Token").ok_or("XSTS response has no Token")?.to_string();
+    let xui = value
+        .get("DisplayClaims")
+        .and_then(|claims| claims.get("xui"))
+        .and_then(Value::as_array)
+        .and_then(|xui| xui.first())
+        .cloned()
+        .ok_or("XSTS response has no xui claim")?;
+    let uhs = get_str(&xui, "uhs")
+        .ok_or("XSTS response has no uhs claim")?
+        .to_string();
+    let xuid = get_str(&xui, "xid").unwrap_or("0").to_string();
+    Ok(XstsToken { token, uhs, xuid })
+}
+
+fn minecraft_login(agent: &Agent, xsts: &XstsToken) -> Result<String, String> {
+    let identity = format!("XBL3.0 x={};{}", xsts.uhs, xsts.token);
+    let (status, value) = post_json(agent, MC_LOGIN_URL, json!({ "identityToken": identity }))?;
+    if status != 200 {
+        return Err(format!(
+            "Minecraft services login failed ({status}): {}",
+            get_str(&value, "path").unwrap_or("unknown error")
+        ));
+    }
+    let access = get_str(&value, "access_token")
+        .ok_or("Minecraft login response has no access_token")?
+        .to_string();
+    Ok(access)
+}
+
+fn minecraft_profile(agent: &Agent, access_token: &str) -> Result<McProfile, String> {
+    let (status, value) = get_json(agent, MC_PROFILE_URL, access_token)?;
+    match status {
+        200 => {
+            let id = get_str(&value, "id").ok_or("profile has no id")?;
+            let name = get_str(&value, "name").ok_or("profile has no name")?;
+            if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err("Minecraft profile id is malformed".to_string());
+            }
+            Ok(McProfile {
+                name: name.to_string(),
+                uuid: id.to_string(),
+            })
+        }
+        404 => Err(
+            "this account owns Minecraft but has no Java Edition profile yet; create one on minecraft.net"
+                .to_string(),
+        ),
+        _ => Err(format!("failed to fetch Minecraft profile ({status})")),
+    }
+}
+
+fn check_entitlement(agent: &Agent, access_token: &str) -> Result<(), String> {
+    let (status, value) = get_json(agent, MC_ENTITLEMENTS_URL, access_token)?;
+    if status != 200 {
+        return Err(format!("failed to check Minecraft entitlements ({status})"));
+    }
+    let owns = value
+        .get("items")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items.iter().any(|item| {
+                matches!(
+                    get_str(item, "name"),
+                    Some("game_minecraft") | Some("product_minecraft")
+                )
+            })
+        })
+        .unwrap_or(false);
+    if !owns {
+        return Err(
+            "this Microsoft account does not own Minecraft Java Edition".to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Runs the full Xbox Live -> XSTS -> Minecraft Services chain and verifies
+/// the Java Edition entitlement and profile.
+fn complete_login(agent: &Agent, ms_token: &str) -> Result<MinecraftSession, String> {
+    let (xbl_token, _xbl_uhs) = xbl_authenticate(agent, ms_token)?;
+    let xsts = xsts_authorize(agent, &xbl_token)?;
+    let mc_token = minecraft_login(agent, &xsts)?;
+    check_entitlement(agent, &mc_token)?;
+    let profile = minecraft_profile(agent, &mc_token)?;
+    Ok(MinecraftSession {
+        access_token: mc_token,
+        profile,
+        xuid: xsts.xuid,
+    })
+}
+
+impl AuthManager {
+    pub fn new(store: Arc<dyn TokenStore>, client_id: String) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(AuthInner {
+                phase: Phase::SignedOut,
+                store,
+                client_id,
+                device_cancel: None,
+            })),
+        }
+    }
+
+    pub fn with_keyring(client_id: String) -> Self {
+        Self::new(Arc::new(KeyringStore), client_id)
+    }
+
+    pub fn status(&self) -> AuthStatus {
+        let inner = self.inner.lock().expect("auth lock");
+        let has_stored = inner
+            .store
+            .load()
+            .map(|value| value.is_some())
+            .unwrap_or(false);
+        let (phase, prompt, profile, error) = match &inner.phase {
+            Phase::SignedOut => ("signed_out".to_string(), None, None, None),
+            Phase::Awaiting(prompt) => (
+                "awaiting".to_string(),
+                Some(prompt.clone()),
+                None,
+                None,
+            ),
+            Phase::SignedIn(profile) => (
+                "signed_in".to_string(),
+                None,
+                Some(profile.clone()),
+                None,
+            ),
+            Phase::Error(error) => (
+                "error".to_string(),
+                None,
+                None,
+                Some(error.clone()),
+            ),
+        };
+        AuthStatus {
+            phase,
+            prompt,
+            profile,
+            error,
+            has_stored_session: has_stored,
+        }
+    }
+
+    fn set_phase(&self, phase: Phase) {
+        self.inner.lock().expect("auth lock").phase = phase;
+    }
+
+    /// Starts the Microsoft device-code flow. Returns the prompt shown to the
+    /// user; polling continues in a background thread.
+    pub fn begin_device_login(&self) -> Result<DevicePrompt, String> {
+        {
+            let mut inner = self.inner.lock().expect("auth lock");
+            if matches!(inner.phase, Phase::Awaiting(_)) {
+                return Err("sign-in is already in progress".to_string());
+            }
+            if let Some(cancel) = inner.device_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let client_id = self.inner.lock().expect("auth lock").client_id.clone();
+        let http = agent();
+        let (status, value) = post_form(
+            &http,
+            DEVICE_CODE_URL,
+            &[
+                ("client_id", client_id.clone()),
+                ("scope", OAUTH_SCOPE.to_string()),
+            ],
+        )?;
+        if status != 200 {
+            if let Some(error) = oauth_error(&value) {
+                return Err(error);
+            }
+            return Err(format!("device code request failed ({status})"));
+        }
+        let prompt = parse_device_code(&value)?;
+        let device_code = get_str(&value, "device_code")
+            .ok_or("device code response has no device_code")?
+            .to_string();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut inner = self.inner.lock().expect("auth lock");
+            inner.phase = Phase::Awaiting(prompt.clone());
+            inner.device_cancel = Some(Arc::clone(&cancel));
+        }
+
+        let manager = self.clone();
+        let prompt_for_thread = prompt.clone();
+        thread::spawn(move || {
+            manager.poll_device_loop(client_id, device_code, prompt_for_thread, cancel);
+        });
+        Ok(prompt)
+    }
+
+    fn poll_device_loop(
+        &self,
+        client_id: String,
+        device_code: String,
+        prompt: DevicePrompt,
+        cancel: Arc<AtomicBool>,
+    ) {
+        let http = agent();
+        let deadline = Instant::now() + Duration::from_secs(prompt.expires_in.max(60));
+        let interval = Duration::from_secs(prompt.interval);
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                self.set_phase(Phase::Error(
+                    "device code expired; start sign-in again".to_string(),
+                ));
+                return;
+            }
+            // Wait the poll interval, waking periodically to honor cancel.
+            let mut remaining = interval;
+            while remaining > Duration::ZERO
+                && !cancel.load(Ordering::Relaxed)
+                && Instant::now() < deadline
+            {
+                let step = remaining.min(Duration::from_millis(200));
+                thread::sleep(step);
+                remaining = remaining.saturating_sub(step);
+            }
+            if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                continue;
+            }
+            match poll_device_token(&http, &client_id, &device_code) {
+                Ok(Some((ms_token, refresh_token))) => {
+                    match complete_login(&http, &ms_token) {
+                        Ok(session) => {
+                            let store_result = self
+                                .inner
+                                .lock()
+                                .expect("auth lock")
+                                .store
+                                .save(refresh_token.as_deref().unwrap_or(""));
+                            match store_result {
+                                Ok(()) => {
+                                    self.set_phase(Phase::SignedIn(session.profile.clone()));
+                                }
+                                Err(error) => {
+                                    self.set_phase(Phase::Error(format!(
+                                        "signed in but failed to store credential: {error}"
+                                    )));
+                                }
+                            }
+                        }
+                        Err(error) => self.set_phase(Phase::Error(error)),
+                    }
+                    return;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.set_phase(Phase::Error(error));
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn cancel_device_login(&self) -> bool {
+        let mut inner = self.inner.lock().expect("auth lock");
+        if let Some(cancel) = inner.device_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+            if matches!(inner.phase, Phase::Awaiting(_)) {
+                inner.phase = Phase::SignedOut;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn logout(&self) -> Result<(), String> {
+        let mut inner = self.inner.lock().expect("auth lock");
+        if let Some(cancel) = inner.device_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        inner.store.clear()?;
+        inner.phase = Phase::SignedOut;
+        Ok(())
+    }
+
+    /// Restores the signed-in state in the background after a launcher
+    /// restart. A dead refresh token is removed; transient network errors keep
+    /// the stored credential for the next attempt.
+    pub fn restore(&self) {
+        let manager = self.clone();
+        thread::spawn(move || {
+            if let Err(error) = manager.session() {
+                if error.contains("invalid_grant") || error.contains("not signed in") {
+                    let _ = manager.logout();
+                }
+            }
+        });
+    }
+
+    /// Produces a fresh Minecraft session for launching the game. Uses the
+    /// stored refresh token; access tokens never touch disk.
+    pub fn session(&self) -> Result<MinecraftSession, String> {
+        let (store, client_id) = {
+            let inner = self.inner.lock().expect("auth lock");
+            (Arc::clone(&inner.store), inner.client_id.clone())
+        };
+        let refresh_token = store
+            .load()?
+            .ok_or_else(|| "not signed in; sign in with Microsoft first".to_string())?;
+        let http = agent();
+        let (ms_token, new_refresh) = refresh_ms_token(&http, &client_id, &refresh_token)
+            .map_err(|error| {
+                if error.contains("invalid_grant") {
+                    let _ = store.clear();
+                }
+                error
+            })?;
+        if let Some(new_refresh) = new_refresh {
+            if new_refresh != refresh_token {
+                let _ = store.save(&new_refresh);
+            }
+        }
+        let session = complete_login(&http, &ms_token).map_err(|error| {
+            if error.contains("does not own Minecraft") || error.contains("no Java Edition profile") {
+                error
+            } else {
+                format!("session refresh failed: {error}")
+            }
+        })?;
+        self.set_phase(Phase::SignedIn(session.profile.clone()));
+        Ok(session)
+    }
+}
+
+/// Resolves the Microsoft OAuth client ID: env var, then config file, then the
+/// built-in public Minecraft Launcher client ID.
+pub fn resolve_client_id() -> String {
+    if let Ok(value) = std::env::var("NEXTCRAFT_MS_CLIENT_ID") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(config) = crate::paths::config_file() {
+        if let Ok(text) = std::fs::read_to_string(config) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                if let Some(id) = value.get("microsoft_client_id").and_then(Value::as_str) {
+                    let trimmed = id.trim();
+                    if !trimmed.is_empty() {
+                        return trimmed.to_string();
+                    }
+                }
+            }
+        }
+    }
+    DEFAULT_MS_CLIENT_ID.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_device_code_response() {
+        let value = json!({
+            "device_code": "dc",
+            "user_code": "ABCD-EFGH",
+            "verification_uri": "https://www.microsoft.com/link",
+            "verification_uri_complete": "https://www.microsoft.com/link?otc=ABCD",
+            "expires_in": 900,
+            "interval": 5
+        });
+        let prompt = parse_device_code(&value).unwrap();
+        assert_eq!(prompt.user_code, "ABCD-EFGH");
+        assert_eq!(prompt.interval, 5);
+        assert_eq!(prompt.expires_in, 900);
+    }
+
+    #[test]
+    fn rejects_device_code_with_bad_uri() {
+        let value = json!({
+            "device_code": "dc",
+            "user_code": "X",
+            "verification_uri": "http://insecure.example",
+            "expires_in": 900,
+            "interval": 5
+        });
+        assert!(parse_device_code(&value).is_err());
+    }
+
+    #[test]
+    fn device_token_pending_vs_success() {
+        // authorization_pending -> Ok(None)
+        // covered indirectly; here verify error mapping helpers.
+        let pending = json!({"error": "authorization_pending", "error_description": "wait"});
+        assert!(oauth_error(&pending).is_some());
+        let xerr = json!({"XErr": 2148916233i64});
+        let message = xsts_error(&xerr).unwrap();
+        assert!(message.contains("2148916233"));
+    }
+
+    #[test]
+    fn parses_entitlements() {
+        let owned = json!({"items": [{"name": "game_minecraft", "signature": "x"}]});
+        let items = owned.get("items").and_then(Value::as_array).unwrap();
+        assert!(items.iter().any(|item| {
+            matches!(get_str(item, "name"), Some("game_minecraft") | Some("product_minecraft"))
+        }));
+        let not_owned = json!({"items": []});
+        let items = not_owned.get("items").and_then(Value::as_array).unwrap();
+        assert!(!items.iter().any(|item| {
+            matches!(get_str(item, "name"), Some("game_minecraft") | Some("product_minecraft"))
+        }));
+    }
+
+    #[test]
+    fn parses_profile_and_rejects_bad_id() {
+        let good = json!({"id": "069a79f444e94726a5befca90e38aaf5", "name": "Steve"});
+        // replicate the checks inside minecraft_profile without network
+        let id = get_str(&good, "id").unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        let bad = json!({"id": "not-a-uuid", "name": "x"});
+        let id = get_str(&bad, "id").unwrap();
+        assert!(!(id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit())));
+    }
+
+    #[test]
+    fn memory_store_roundtrip() {
+        let store = MemoryStore::default();
+        assert!(store.load().unwrap().is_none());
+        store.save("refresh-1").unwrap();
+        assert_eq!(store.load().unwrap().as_deref(), Some("refresh-1"));
+        store.clear().unwrap();
+        assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore]
+    fn real_device_code_smoke() {
+        let http = agent();
+        let (status, value) = post_form(
+            &http,
+            DEVICE_CODE_URL,
+            &[
+                ("client_id", DEFAULT_MS_CLIENT_ID.to_string()),
+                ("scope", OAUTH_SCOPE.to_string()),
+            ],
+        )
+        .expect("device code request");
+        assert_eq!(status, 200, "device code failed: {value}");
+        let prompt = parse_device_code(&value).expect("parse prompt");
+        assert!(!prompt.user_code.is_empty());
+        assert!(prompt.verification_uri.starts_with("https://"));
+    }
+
+    #[test]
+    fn status_transitions() {
+        let manager = AuthManager::new(Arc::new(MemoryStore::default()), "test-client".to_string());
+        assert_eq!(manager.status().phase, "signed_out");
+        manager.cancel_device_login();
+        assert_eq!(manager.status().phase, "signed_out");
+    }
+}

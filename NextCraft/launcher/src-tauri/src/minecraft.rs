@@ -139,11 +139,13 @@ fn condition_matches(rule: &Value) -> bool {
     true
 }
 
-fn rules_allow(library: &Value) -> bool {
+pub fn rules_allow(library: &Value) -> bool {
     let Some(rules) = library.get("rules").and_then(Value::as_array) else {
         return true;
     };
-    let mut allowed = true;
+    // Mojang semantics: when a rules list is present, entries are disallowed
+    // unless a matching rule explicitly allows them; the last matching rule wins.
+    let mut allowed = false;
     for rule in rules {
         if condition_matches(rule) {
             allowed = rule.get("action").and_then(Value::as_str) == Some("allow");
