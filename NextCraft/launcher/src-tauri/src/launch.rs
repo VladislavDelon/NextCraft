@@ -3,10 +3,11 @@ use crate::download;
 use crate::instances::{GameType, Instance, InstanceStatus, InstanceStore, LoaderType};
 use crate::installer::safe_join;
 use crate::minecraft;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,9 @@ use std::time::Duration;
 const SUPPORTED_VERSION: &str = "1.21.1";
 const LOG_FILE_NAME: &str = "nextcraft-launcher.log";
 const GRACEFUL_STOP_SECS: u64 = 8;
+const STATE_FILE_NAME: &str = "nextcraft-process.json";
+const LOG_TAIL_BYTES: u64 = 128 * 1024;
+const LOG_TAIL_LINES: usize = 120;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct LaunchInfo {
@@ -42,12 +46,26 @@ enum ProcState {
 }
 
 struct ProcSlot {
+    /// `Some` for processes spawned by this launcher instance; `None` for
+    /// processes adopted from a previous launcher run (no Child handle, so
+    /// the real exit code is unavailable — liveness is polled instead).
     child: Option<Child>,
     pid: u32,
     state: ProcState,
     exit_code: Option<i32>,
     started_at: String,
     log_path: PathBuf,
+    game_dir: PathBuf,
+    state_path: PathBuf,
+}
+
+/// Persisted next to `instance.json` so a restarted launcher can find and
+/// verify a game process it launched earlier.
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedProcess {
+    pid: u32,
+    started_at: String,
+    game_dir: String,
 }
 
 struct Inner {
@@ -182,7 +200,7 @@ fn build_placeholders(
     insert(&mut vars, "assets_index_name", index_id.to_string());
     insert(&mut vars, "auth_uuid", session.profile.uuid.clone());
     insert(&mut vars, "auth_access_token", session.access_token.clone());
-    insert(&mut vars, "clientid", crate::auth::resolve_client_id());
+    insert(&mut vars, "clientid", session.client_id.clone());
     insert(&mut vars, "auth_xuid", session.xuid.clone());
     insert(&mut vars, "user_type", "msa".to_string());
     insert(&mut vars, "version_type", version_type);
@@ -288,11 +306,109 @@ pub fn build_launch_plan(
 
 impl LaunchManager {
     pub fn new(data_root: PathBuf) -> Self {
-        Self {
+        let manager = Self {
             inner: Arc::new(Inner {
                 data_root,
                 processes: Mutex::new(HashMap::new()),
             }),
+        };
+        manager.restore_processes();
+        manager
+    }
+
+    fn state_path(&self, instance_id: &str) -> PathBuf {
+        self.instances_dir()
+            .join(instance_id)
+            .join(STATE_FILE_NAME)
+    }
+
+    fn persist_process(&self, instance_id: &str, pid: u32, game_dir: &Path) {
+        let state = PersistedProcess {
+            pid,
+            started_at: now(),
+            game_dir: game_dir.display().to_string(),
+        };
+        let path = self.state_path(instance_id);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
+            let _ = fs::write(&path, bytes);
+        }
+    }
+
+    fn clear_process_state(&self, slot: &ProcSlot) {
+        let _ = fs::remove_file(&slot.state_path);
+    }
+
+    fn game_dir_for(&self, instance_id: &str) -> Result<PathBuf, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("game directory is only available for Minecraft Original".to_string());
+        }
+        Ok(self
+            .instances_dir()
+            .join(&instance.id)
+            .join(&instance.game_directory))
+    }
+
+    /// Re-adopts game processes that survived a launcher restart. A persisted
+    /// PID is only trusted after the live process command line proves it is a
+    /// Minecraft launch belonging to that instance's game directory; foreign
+    /// Java processes are never adopted or killed.
+    fn restore_processes(&self) {
+        let instances_dir = self.instances_dir();
+        let Ok(entries) = fs::read_dir(&instances_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let instance_id = match entry.file_name().into_string() {
+                Ok(name) => name,
+                Err(_) => continue,
+            };
+            let state_path = entry.path().join(STATE_FILE_NAME);
+            let Ok(bytes) = fs::read(&state_path) else {
+                continue;
+            };
+            let Ok(state) = serde_json::from_slice::<PersistedProcess>(&bytes) else {
+                let _ = fs::remove_file(&state_path);
+                continue;
+            };
+            let game_dir = PathBuf::from(&state.game_dir);
+            if !process_alive(state.pid) {
+                let _ = fs::remove_file(&state_path);
+                continue;
+            }
+            match process_command_line(state.pid) {
+                Some(cmdline) if cmdline_belongs_to_instance(&cmdline, &game_dir) => {
+                    let slot = Arc::new(Mutex::new(ProcSlot {
+                        child: None,
+                        pid: state.pid,
+                        state: ProcState::Running,
+                        exit_code: None,
+                        started_at: state.started_at.clone(),
+                        log_path: game_dir.join("logs").join(LOG_FILE_NAME),
+                        game_dir,
+                        state_path: state_path.clone(),
+                    }));
+                    self.inner
+                        .processes
+                        .lock()
+                        .expect("processes lock")
+                        .insert(instance_id.clone(), Arc::clone(&slot));
+                    watch_process(Arc::clone(&slot));
+                }
+                Some(_) => {
+                    // PID was reused by an unrelated process: drop the record,
+                    // never touch the foreign process.
+                    let _ = fs::remove_file(&state_path);
+                }
+                None => {
+                    // Command line unreadable (permissions/transient error):
+                    // keep the record so a later launch attempt can re-check.
+                }
+            }
         }
     }
 
@@ -351,7 +467,10 @@ impl LaunchManager {
             exit_code: None,
             started_at: now(),
             log_path: plan.log_path.clone(),
+            game_dir: plan.cwd.clone(),
+            state_path: self.state_path(instance_id),
         }));
+        self.persist_process(instance_id, pid, &plan.cwd);
         self.inner
             .processes
             .lock()
@@ -574,15 +693,36 @@ impl LaunchManager {
         let Some(slot) = self.slot(instance_id) else {
             return Ok(false);
         };
-        let (pid, still_running) = {
+        let pid = {
             let guard = slot.lock().expect("slot lock");
             if guard.state != ProcState::Running {
                 return Ok(false);
             }
-            (guard.pid, guard.child.is_some())
+            guard.pid
         };
-        if !still_running {
-            return Ok(false);
+        // Re-verify identity before signalling adopted processes: their PID
+        // may have been reused by a foreign process. Processes spawned by this
+        // launcher instance are trusted via the Child handle.
+        let adopted = {
+            let guard = slot.lock().expect("slot lock");
+            guard.child.is_none()
+        };
+        if adopted {
+            let verified = process_command_line(pid)
+                .map(|cmdline| {
+                    cmdline_belongs_to_instance(
+                        &cmdline,
+                        &slot.lock().expect("slot lock").game_dir,
+                    )
+                })
+                .unwrap_or(true); // unreadable cmdline: fall back to PID match only
+            if !verified {
+                let mut guard = slot.lock().expect("slot lock");
+                guard.state = ProcState::Exited;
+                guard.child = None;
+                self.clear_process_state(&guard);
+                return Ok(false);
+            }
         }
         // Graceful first: taskkill without /F delivers WM_CLOSE to GUI windows,
         // letting Minecraft shut down and save. Console-only processes cannot
@@ -595,11 +735,13 @@ impl LaunchManager {
         let force_slot = Arc::clone(&slot);
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(GRACEFUL_STOP_SECS));
-            let mut guard = force_slot.lock().expect("slot lock");
+            let guard = force_slot.lock().expect("slot lock");
             if guard.state == ProcState::Running {
-                if let Some(child) = guard.child.as_mut() {
-                    let _ = child.kill();
-                }
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
             }
         });
         Ok(true)
@@ -619,30 +761,275 @@ impl LaunchManager {
             .join("logs")
             .join(LOG_FILE_NAME))
     }
+
+    /// Absolute path of the instance's isolated game directory.
+    pub fn game_dir_path(&self, instance_id: &str) -> Result<PathBuf, String> {
+        self.game_dir_for(instance_id)
+    }
+
+    /// Crash diagnostics for an instance: process state, exit code, tail of
+    /// the launcher-captured game log and the newest crash reports. Local
+    /// data only — nothing is sent anywhere.
+    pub fn diagnostics(&self, instance_id: &str) -> Result<DiagnosticsInfo, String> {
+        let game_dir = self.game_dir_for(instance_id)?;
+        let (running, pid, state, exit_code, started_at, log_path) = match self.slot(instance_id) {
+            Some(slot) => {
+                let guard = slot.lock().expect("slot lock");
+                (
+                    guard.state == ProcState::Running,
+                    Some(guard.pid),
+                    match guard.state {
+                        ProcState::Running => "running",
+                        ProcState::Exited => "exited",
+                    }
+                    .to_string(),
+                    guard.exit_code,
+                    Some(guard.started_at.clone()),
+                    Some(guard.log_path.display().to_string()),
+                )
+            }
+            None => (false, None, "not_running".to_string(), None, None, None),
+        };
+        let resolved_log = log_path
+            .map(PathBuf::from)
+            .or_else(|| Some(game_dir.join("logs").join(LOG_FILE_NAME)));
+        let log_tail = resolved_log
+            .as_ref()
+            .map(|path| read_log_tail(path, LOG_TAIL_BYTES, LOG_TAIL_LINES))
+            .unwrap_or_default();
+        let crash_reports = list_crash_reports(&game_dir);
+        Ok(DiagnosticsInfo {
+            instance_id: instance_id.to_string(),
+            running,
+            pid,
+            state,
+            exit_code,
+            started_at,
+            log_path: resolved_log.map(|path| path.display().to_string()),
+            log_tail,
+            game_dir: Some(game_dir.display().to_string()),
+            latest_crash_report: crash_reports.first().cloned(),
+            crash_reports,
+        })
+    }
+
+    /// Full path of the newest crash report, if any.
+    pub fn latest_crash_report(&self, instance_id: &str) -> Result<Option<PathBuf>, String> {
+        let game_dir = self.game_dir_for(instance_id)?;
+        Ok(list_crash_report_paths(&game_dir)
+            .into_iter()
+            .next()
+            .map(|(_, path)| path))
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiagnosticsInfo {
+    pub instance_id: String,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub state: String,
+    pub exit_code: Option<i32>,
+    pub started_at: Option<String>,
+    pub log_path: Option<String>,
+    pub log_tail: Vec<String>,
+    pub game_dir: Option<String>,
+    pub latest_crash_report: Option<String>,
+    pub crash_reports: Vec<String>,
+}
+
+/// Reads at most `max_bytes` from the end of `path` and returns the last
+/// `max_lines` lines. Returns an empty vec when the file is missing.
+fn read_log_tail(path: &Path, max_bytes: u64, max_lines: usize) -> Vec<String> {
+    let Ok(mut file) = fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = len.saturating_sub(max_bytes);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    // If we did not start at byte 0, the first line may be partial — drop it.
+    let text = if start > 0 {
+        text.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        text.as_ref()
+    };
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    lines.into_iter().rev().take(max_lines).rev().collect()
+}
+
+/// Newest-first list of `(file_name, path)` for `crash-reports/*.txt`.
+fn list_crash_report_paths(game_dir: &Path) -> Vec<(String, PathBuf)> {
+    let dir = game_dir.join("crash-reports");
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut reports: Vec<(PathBuf, std::time::SystemTime)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("txt") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .collect();
+    reports.sort_by(|a, b| b.1.cmp(&a.1));
+    reports
+        .into_iter()
+        .take(10)
+        .map(|(path, _)| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            (name, path)
+        })
+        .collect()
+}
+
+fn list_crash_reports(game_dir: &Path) -> Vec<String> {
+    list_crash_report_paths(game_dir)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn watch_process(slot: Arc<Mutex<ProcSlot>>) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(500));
         let mut guard = slot.lock().expect("slot lock");
-        let Some(child) = guard.child.as_mut() else {
-            break;
-        };
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                guard.state = ProcState::Exited;
-                guard.exit_code = status.code();
-                guard.child = None;
-                break;
+        if let Some(child) = guard.child.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    guard.state = ProcState::Exited;
+                    guard.exit_code = status.code();
+                    guard.child = None;
+                }
+                Ok(None) => continue,
+                Err(_) => {
+                    guard.state = ProcState::Exited;
+                    guard.child = None;
+                }
             }
-            Ok(None) => {}
-            Err(_) => {
-                guard.state = ProcState::Exited;
-                guard.child = None;
-                break;
-            }
+        } else if process_alive(guard.pid) {
+            // Adopted process: no Child handle, poll liveness instead. The
+            // exit code is unavailable for adopted processes.
+            continue;
+        } else {
+            guard.state = ProcState::Exited;
         }
+        let state_path = guard.state_path.clone();
+        drop(guard);
+        // Clear the persisted PID record so a later launcher start does not
+        // try to adopt a dead process.
+        let _ = fs::remove_file(state_path);
+        break;
     });
+}
+
+/// Returns true while `pid` refers to a live process.
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output();
+        match output {
+            Ok(output) => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                // CSV row: "name.exe","1234",... — the PID column is quoted.
+                text.lines().any(|line| line.contains(&format!(",\"{pid}\",")))
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Reads the command line of `pid`, or `None` when it cannot be determined.
+#[cfg(windows)]
+fn process_command_line(pid: u32) -> Option<String> {
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+#[cfg(not(windows))]
+fn process_command_line(pid: u32) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn normalize_for_match(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .replace('/', "\\")
+        .to_lowercase()
+}
+
+/// A process belongs to this instance only when its command line is a
+/// Minecraft client launch AND references this instance's game directory.
+/// This prevents adopting or killing unrelated Java processes (PID reuse,
+/// other launchers, IDEs).
+fn cmdline_belongs_to_instance(cmdline: &str, game_dir: &Path) -> bool {
+    let lower = cmdline.to_lowercase().replace('/', "\\");
+    lower.contains("net.minecraft.client.main.main")
+        && lower.contains(&normalize_for_match(game_dir))
 }
 
 /// Spawns a helper process for tests (process manager plumbing).
@@ -674,6 +1061,8 @@ pub(crate) fn spawn_for_test(
         exit_code: None,
         started_at: now(),
         log_path: log_path.to_path_buf(),
+        game_dir: PathBuf::from("test-game-dir"),
+        state_path: manager.state_path(instance_id),
     }));
     manager
         .inner
@@ -700,6 +1089,7 @@ mod tests {
                 uuid: "069a79f444e94726a5befca90e38aaf5".to_string(),
             },
             xuid: "123456789".to_string(),
+            client_id: "test-client".to_string(),
         }
     }
 
@@ -1024,5 +1414,196 @@ mod tests {
         )
         .unwrap();
         assert!(plan.args[0].contains("-Xmx512M"));
+    }
+
+    #[test]
+    fn cmdline_matching_requires_main_class_and_game_dir() {
+        let game_dir = Path::new("C:\\Users\\Test\\AppData\\Roaming\\NextCraft\\instances\\abc\\minecraft");
+        let good = format!(
+            "\"C:\\jdk\\bin\\java.exe\" -Xmx4096M net.minecraft.client.main.Main --gameDir \"{}\" --uuid x",
+            game_dir.display()
+        );
+        assert!(cmdline_belongs_to_instance(&good, game_dir));
+        // Forward slashes and case differences still match.
+        let posixish = good.replace('\\', "/").to_uppercase();
+        assert!(cmdline_belongs_to_instance(&posixish, game_dir));
+        // Right class, wrong directory -> not ours.
+        let other_dir = good.replace("instances\\abc", "instances\\xyz");
+        assert!(!cmdline_belongs_to_instance(&other_dir, game_dir));
+        // Right directory, unrelated program -> not ours.
+        let foreign = format!("java.exe -jar \"{}\"", game_dir.display());
+        assert!(!cmdline_belongs_to_instance(&foreign, game_dir));
+    }
+
+    #[test]
+    fn log_tail_reads_last_lines() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("log.txt");
+        let content: String = (0..500)
+            .map(|i| format!("line {i}\n"))
+            .collect();
+        fs::write(&path, content).unwrap();
+        let tail = read_log_tail(&path, 1_000_000, 10);
+        assert_eq!(tail.len(), 10);
+        assert_eq!(tail[0], "line 490");
+        assert_eq!(tail[9], "line 499");
+        assert!(read_log_tail(&temp.path().join("missing.txt"), 100, 10).is_empty());
+    }
+
+    fn write_process_state(root: &Path, instance_id: &str, pid: u32, game_dir: &str) {
+        let dir = root.join("instances").join(instance_id);
+        fs::create_dir_all(&dir).unwrap();
+        let state = PersistedProcess {
+            pid,
+            started_at: now(),
+            game_dir: game_dir.to_string(),
+        };
+        fs::write(
+            dir.join(STATE_FILE_NAME),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn spawn_sleeping_cmd(marker: Option<&str>) -> (Child, u32) {
+        // `cmd /c` keeps the markers inside the process command line while the
+        // child runs `ping` in the background.
+        let command = match marker {
+            Some(marker) => format!("ping -n 60 127.0.0.1 >nul & rem {marker}"),
+            None => "ping -n 60 127.0.0.1 >nul".to_string(),
+        };
+        let child = Command::new("cmd")
+            .args(["/c", &command])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        (child, pid)
+    }
+
+    #[test]
+    fn restart_adopts_only_verified_processes() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let game_dir = data_root
+            .join("instances")
+            .join("inst-ours")
+            .join("minecraft");
+        let marker = format!(
+            "net.minecraft.client.main.Main {}",
+            game_dir.display()
+        );
+        let (mut ours, ours_pid) = spawn_sleeping_cmd(Some(&marker));
+        let (mut foreign, foreign_pid) = spawn_sleeping_cmd(None);
+        write_process_state(&data_root, "inst-ours", ours_pid, &game_dir.display().to_string());
+        write_process_state(&data_root, "inst-foreign", foreign_pid, &game_dir.display().to_string());
+        // Stale PID record: process is gone, file must be cleaned up.
+        write_process_state(&data_root, "inst-stale", 4_000_000, "C:\\nope");
+
+        let manager = LaunchManager::new(data_root.clone());
+
+        let ours_status = manager.status("inst-ours").expect("adopted slot");
+        assert!(ours_status.running);
+        assert_eq!(ours_status.pid, Some(ours_pid));
+        assert!(manager.status("inst-foreign").is_none());
+        assert!(manager.status("inst-stale").is_none());
+        assert!(!data_root
+            .join("instances")
+            .join("inst-foreign")
+            .join(STATE_FILE_NAME)
+            .exists());
+        assert!(!data_root
+            .join("instances")
+            .join("inst-stale")
+            .join(STATE_FILE_NAME)
+            .exists());
+
+        // Adopted process reports exited once it dies; exit code is unknown.
+        let _ = ours.kill();
+        let _ = foreign.kill();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let status = manager.status("inst-ours").unwrap();
+            if status.state == "exited" {
+                assert_eq!(status.exit_code, None);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "adopted process not detected as exited");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        ours.wait().ok();
+        foreign.wait().ok();
+    }
+
+    #[test]
+    fn stop_refuses_unverified_pid() {
+        // If the persisted PID now belongs to a foreign process, stop() must
+        // not signal it.
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let (mut foreign, foreign_pid) = spawn_sleeping_cmd(None);
+        write_process_state(
+            &data_root,
+            "inst-x",
+            foreign_pid,
+            "C:\\foreign\\game",
+        );
+        // cmdline contains no Minecraft markers -> never adopted in the first
+        // place, so simulate the dangerous case directly: insert a slot whose
+        // recorded game_dir does not match the live cmdline.
+        let manager = LaunchManager::new(data_root.clone());
+        assert!(manager.status("inst-x").is_none());
+        let slot = Arc::new(Mutex::new(ProcSlot {
+            child: None,
+            pid: foreign_pid,
+            state: ProcState::Running,
+            exit_code: None,
+            started_at: now(),
+            log_path: temp.path().join("log.txt"),
+            game_dir: PathBuf::from("C:\\our\\game"),
+            state_path: data_root.join("instances/inst-x/nextcraft-process.json"),
+        }));
+        manager
+            .inner
+            .processes
+            .lock()
+            .expect("processes lock")
+            .insert("inst-x".to_string(), Arc::clone(&slot));
+        // The foreign cmd has no markers: verification fails, process survives.
+        assert_eq!(manager.stop("inst-x").unwrap(), false);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(process_alive(foreign_pid));
+        assert_eq!(manager.status("inst-x").unwrap().state, "exited");
+        let _ = foreign.kill();
+        foreign.wait().ok();
+    }
+
+    #[test]
+    fn diagnostics_reports_state_and_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let store = InstanceStore::new(data_root.join("instances"));
+        let instance = original_instance(&store, "Diag");
+        let manager = LaunchManager::new(data_root);
+
+        let game_dir = manager.game_dir_path(&instance.id).unwrap();
+        let crash_dir = game_dir.join("crash-reports");
+        fs::create_dir_all(&crash_dir).unwrap();
+        fs::write(crash_dir.join("crash-2024-01-01.txt"), b"boom").unwrap();
+        let logs_dir = game_dir.join("logs");
+        fs::create_dir_all(&logs_dir).unwrap();
+        fs::write(logs_dir.join(LOG_FILE_NAME), b"log line\n").unwrap();
+
+        let diag = manager.diagnostics(&instance.id).unwrap();
+        assert_eq!(diag.state, "not_running");
+        assert!(!diag.running);
+        assert_eq!(diag.crash_reports.len(), 1);
+        assert_eq!(
+            diag.latest_crash_report.as_deref(),
+            Some("crash-2024-01-01.txt")
+        );
+        assert!(diag.game_dir.is_some());
     }
 }

@@ -8,15 +8,54 @@ use ureq::Agent;
 
 use crate::download::USER_AGENT;
 
-/// Public OAuth client ID used for the device-code flow. The official
-/// Minecraft Launcher client does not allow the device-code grant, so the
-/// default is PrismLauncher's publicly known Entra ID application, which does
-/// (`XboxLive.signin offline_access` on the `consumers` tenant — verified
-/// against the live endpoint). It can be overridden with
-/// NEXTCRAFT_MS_CLIENT_ID or `microsoft_client_id` in
-/// `%APPDATA%/NextCraft/config.json`; registering a dedicated Entra ID
-/// "Mobile and desktop" public client is recommended for production use.
-pub const DEFAULT_MS_CLIENT_ID: &str = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";
+/// Resolves the Microsoft OAuth client ID from configuration. There is NO
+/// built-in default: the launcher requires the user's own Microsoft Entra ID
+/// (Azure AD) "Mobile and desktop applications" public client so that auth
+/// attempts are attributed to NextCraft, not to a third-party launcher.
+/// Resolution order: NEXTCRAFT_MS_CLIENT_ID env var, then
+/// `%APPDATA%/NextCraft/config.json` -> `microsoft_client_id`.
+/// Returns a clear configuration error when nothing valid is set.
+pub fn resolve_client_id() -> Result<String, String> {
+    let raw = std::env::var("NEXTCRAFT_MS_CLIENT_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            crate::paths::config_file()
+                .ok()
+                .and_then(|config| std::fs::read_to_string(config).ok())
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|value| {
+                    value
+                        .get("microsoft_client_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .filter(|value| !value.trim().is_empty())
+        });
+    let Some(raw) = raw else {
+        return Err(
+            "Microsoft client ID is not configured. Register a public Entra ID \
+             'Mobile and desktop applications' client and set NEXTCRAFT_MS_CLIENT_ID \
+             or microsoft_client_id in %APPDATA%/NextCraft/config.json (see launcher/.env.example)"
+                .to_string(),
+        );
+    };
+    validate_client_id(&raw)
+}
+
+pub fn validate_client_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let valid = (4..=64).contains(&trimmed.len())
+        && trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(format!(
+            "invalid Microsoft client ID format: {trimmed:?} (expected 4-64 chars of [A-Za-z0-9-_])"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
 const OAUTH_SCOPE: &str = "XboxLive.signin offline_access";
 const DEVICE_CODE_URL: &str =
     "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
@@ -60,6 +99,7 @@ pub struct MinecraftSession {
     pub access_token: String,
     pub profile: McProfile,
     pub xuid: String,
+    pub client_id: String,
 }
 
 /// Persistent storage for the Microsoft refresh token. The production
@@ -141,7 +181,7 @@ enum Phase {
 struct AuthInner {
     phase: Phase,
     store: Arc<dyn TokenStore>,
-    client_id: String,
+    client_id: Option<String>,
     device_cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -466,11 +506,12 @@ fn complete_login(agent: &Agent, ms_token: &str) -> Result<MinecraftSession, Str
         access_token: mc_token,
         profile,
         xuid: xsts.xuid,
+        client_id: String::new(),
     })
 }
 
 impl AuthManager {
-    pub fn new(store: Arc<dyn TokenStore>, client_id: String) -> Self {
+    pub fn new(store: Arc<dyn TokenStore>, client_id: Option<String>) -> Self {
         Self {
             inner: Arc::new(Mutex::new(AuthInner {
                 phase: Phase::SignedOut,
@@ -481,7 +522,7 @@ impl AuthManager {
         }
     }
 
-    pub fn with_keyring(client_id: String) -> Self {
+    pub fn with_keyring(client_id: Option<String>) -> Self {
         Self::new(Arc::new(KeyringStore), client_id)
     }
 
@@ -539,7 +580,15 @@ impl AuthManager {
             }
         }
 
-        let client_id = self.inner.lock().expect("auth lock").client_id.clone();
+        let client_id = self
+            .inner
+            .lock()
+            .expect("auth lock")
+            .client_id
+            .clone()
+            .ok_or_else(|| {
+                "Microsoft client ID is not configured; see launcher/.env.example".to_string()
+            })?;
         let http = agent();
         let (status, value) = post_form(
             &http,
@@ -611,7 +660,8 @@ impl AuthManager {
             match poll_device_token(&http, &client_id, &device_code) {
                 Ok(Some((ms_token, refresh_token))) => {
                     match complete_login(&http, &ms_token) {
-                        Ok(session) => {
+                        Ok(mut session) => {
+                            session.client_id = client_id.clone();
                             let store_result = self
                                 .inner
                                 .lock()
@@ -684,7 +734,12 @@ impl AuthManager {
     pub fn session(&self) -> Result<MinecraftSession, String> {
         let (store, client_id) = {
             let inner = self.inner.lock().expect("auth lock");
-            (Arc::clone(&inner.store), inner.client_id.clone())
+            (
+                Arc::clone(&inner.store),
+                inner.client_id.clone().ok_or_else(|| {
+                    "Microsoft client ID is not configured; see launcher/.env.example".to_string()
+                })?,
+            )
         };
         let refresh_token = store
             .load()?
@@ -702,40 +757,17 @@ impl AuthManager {
                 let _ = store.save(&new_refresh);
             }
         }
-        let session = complete_login(&http, &ms_token).map_err(|error| {
+        let mut session = complete_login(&http, &ms_token).map_err(|error| {
             if error.contains("does not own Minecraft") || error.contains("no Java Edition profile") {
                 error
             } else {
                 format!("session refresh failed: {error}")
             }
         })?;
+        session.client_id = client_id.clone();
         self.set_phase(Phase::SignedIn(session.profile.clone()));
         Ok(session)
     }
-}
-
-/// Resolves the Microsoft OAuth client ID: env var, then config file, then the
-/// built-in public Minecraft Launcher client ID.
-pub fn resolve_client_id() -> String {
-    if let Ok(value) = std::env::var("NEXTCRAFT_MS_CLIENT_ID") {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    if let Ok(config) = crate::paths::config_file() {
-        if let Ok(text) = std::fs::read_to_string(config) {
-            if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                if let Some(id) = value.get("microsoft_client_id").and_then(Value::as_str) {
-                    let trimmed = id.trim();
-                    if !trimmed.is_empty() {
-                        return trimmed.to_string();
-                    }
-                }
-            }
-        }
-    }
-    DEFAULT_MS_CLIENT_ID.to_string()
 }
 
 #[cfg(test)]
@@ -820,12 +852,16 @@ mod tests {
     #[test]
     #[ignore]
     fn real_device_code_smoke() {
+        let Ok(client_id) = resolve_client_id() else {
+            eprintln!("skipping: Microsoft client ID is not configured");
+            return;
+        };
         let http = agent();
         let (status, value) = post_form(
             &http,
             DEVICE_CODE_URL,
             &[
-                ("client_id", DEFAULT_MS_CLIENT_ID.to_string()),
+                ("client_id", client_id),
                 ("scope", OAUTH_SCOPE.to_string()),
             ],
         )
@@ -838,7 +874,10 @@ mod tests {
 
     #[test]
     fn status_transitions() {
-        let manager = AuthManager::new(Arc::new(MemoryStore::default()), "test-client".to_string());
+        let manager = AuthManager::new(
+            Arc::new(MemoryStore::default()),
+            Some("test-client".to_string()),
+        );
         assert_eq!(manager.status().phase, "signed_out");
         manager.cancel_device_login();
         assert_eq!(manager.status().phase, "signed_out");

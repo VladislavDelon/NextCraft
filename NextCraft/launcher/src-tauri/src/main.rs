@@ -19,7 +19,8 @@ fn main() {
         .init();
 
     let data_root = paths::data_root().expect("failed to resolve data root");
-    let auth_manager = auth::AuthManager::with_keyring(auth::resolve_client_id());
+    let auth_manager =
+        auth::AuthManager::with_keyring(auth::resolve_client_id().ok());
     auth_manager.restore();
     tauri::Builder::default()
         .manage(installer::InstallManager::new(data_root.clone()))
@@ -55,6 +56,9 @@ fn main() {
             commands::game_status,
             commands::stop_game,
             commands::open_game_log,
+            commands::game_diagnostics,
+            commands::open_instance_folder,
+            commands::open_crash_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

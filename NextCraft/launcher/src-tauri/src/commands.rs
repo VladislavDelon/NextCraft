@@ -9,7 +9,7 @@ use crate::instances::{
     RenameInstanceInput, UpdateInstanceSettingsInput,
 };
 use crate::java::{self, JavaInfo};
-use crate::launch::{GameStatus, LaunchInfo, LaunchManager};
+use crate::launch::{DiagnosticsInfo, GameStatus, LaunchInfo, LaunchManager};
 use crate::minecraft;
 use crate::paths;
 use ureq::Agent;
@@ -350,5 +350,81 @@ pub fn open_game_log(
             .map_err(|error| format!("failed to open log: {error}"))?;
     }
     info!("open_game_log -> {}", path_string);
+    Ok(path_string)
+}
+
+#[tauri::command]
+pub fn game_diagnostics(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<DiagnosticsInfo, String> {
+    let info = launches.diagnostics(&instance_id)?;
+    info!(
+        "game_diagnostics -> {} state={} exit_code={:?}",
+        instance_id, info.state, info.exit_code
+    );
+    Ok(info)
+}
+
+fn open_path_in_explorer(path: &std::path::Path) -> Result<(), String> {
+    let target = path.display().to_string();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&target)
+            .spawn()
+            .map_err(|error| format!("failed to open folder: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|error| format!("failed to open folder: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Opens the instance's isolated game directory in the system file manager.
+#[tauri::command]
+pub fn open_instance_folder(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    let path = launches.game_dir_path(&instance_id)?;
+    if !path.exists() {
+        return Err("game directory does not exist yet".to_string());
+    }
+    open_path_in_explorer(&path)?;
+    let path_string = path.display().to_string();
+    info!("open_instance_folder -> {}", path_string);
+    Ok(path_string)
+}
+
+/// Opens the newest crash report for the instance, if one exists.
+#[tauri::command]
+pub fn open_crash_report(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    let path = launches
+        .latest_crash_report(&instance_id)?
+        .ok_or_else(|| "no crash reports found".to_string())?;
+    let path_string = path.display().to_string();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "", &path_string])
+            .spawn()
+            .map_err(|error| format!("failed to open crash report: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path_string)
+            .spawn()
+            .map_err(|error| format!("failed to open crash report: {error}"))?;
+    }
+    info!("open_crash_report -> {}", path_string);
     Ok(path_string)
 }

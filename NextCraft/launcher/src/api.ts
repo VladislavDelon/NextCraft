@@ -8,6 +8,7 @@ import type {
   DevicePrompt,
   DuplicateInstanceInput,
   EnsureDataDirResult,
+  GameDiagnostics,
   GameStatus,
   InstallState,
   Instance,
@@ -132,4 +133,16 @@ export function stopGame(instanceId: string): Promise<boolean> {
 
 export function openGameLog(instanceId: string): Promise<string> {
   return invoke<string>('open_game_log', { instanceId });
+}
+
+export function gameDiagnostics(instanceId: string): Promise<GameDiagnostics> {
+  return invoke<GameDiagnostics>('game_diagnostics', { instanceId });
+}
+
+export function openInstanceFolder(instanceId: string): Promise<string> {
+  return invoke<string>('open_instance_folder', { instanceId });
+}
+
+export function openCrashReport(instanceId: string): Promise<string> {
+  return invoke<string>('open_crash_report', { instanceId });
 }

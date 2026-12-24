@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from '../api';
-import type { AuthStatus, GameStatus, Instance } from '../types';
+import type { AuthStatus, GameDiagnostics, GameStatus, Instance } from '../types';
 
 interface Props {
   instance: Instance;
@@ -15,6 +15,8 @@ export default function LaunchPanel({ instance }: Props) {
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [launchBusy, setLaunchBusy] = useState(false);
   const [logMessage, setLogMessage] = useState<string | null>(null);
+  const [diag, setDiag] = useState<GameDiagnostics | null>(null);
+  const [showLogTail, setShowLogTail] = useState(false);
   const pollRef = useRef<number | null>(null);
 
   const installed = instance.status === 'installed';
@@ -37,7 +39,21 @@ export default function LaunchPanel({ instance }: Props) {
         if (status) setGame(status);
       })
       .catch(() => {});
+    setDiag(null);
+    setShowLogTail(false);
   }, [instance.id]);
+
+  // Load crash diagnostics once the game has exited.
+  useEffect(() => {
+    if (game?.state !== 'exited') {
+      setDiag(null);
+      return;
+    }
+    api
+      .gameDiagnostics(instance.id)
+      .then(setDiag)
+      .catch(() => {});
+  }, [game?.state, instance.id]);
 
   // Poll auth while a device-code login is pending, and game status while
   // the game process is tracked as running.
@@ -108,6 +124,22 @@ export default function LaunchPanel({ instance }: Props) {
     api
       .openGameLog(instance.id)
       .then(() => setLogMessage('Лог открыт.'))
+      .catch((error) => setLogMessage(String(error)));
+  };
+
+  const handleOpenFolder = () => {
+    setLogMessage(null);
+    api
+      .openInstanceFolder(instance.id)
+      .then(() => setLogMessage('Папка игры открыта.'))
+      .catch((error) => setLogMessage(String(error)));
+  };
+
+  const handleOpenCrash = () => {
+    setLogMessage(null);
+    api
+      .openCrashReport(instance.id)
+      .then(() => setLogMessage('Отчёт об ошибке открыт.'))
       .catch((error) => setLogMessage(String(error)));
   };
 
@@ -183,10 +215,30 @@ export default function LaunchPanel({ instance }: Props) {
             <p className="muted">Войдите через Microsoft, чтобы запустить Minecraft.</p>
           )}
           {signedIn && !running && game?.state === 'exited' && (
-            <p className="notice">
-              Игра завершена
-              {game.exit_code !== null ? ` (код ${game.exit_code})` : ''}.
-            </p>
+            <div className="notice">
+              <p>
+                Игра завершена
+                {game.exit_code !== null ? ` (код ${game.exit_code})` : ''}.
+                {diag?.latest_crash_report && ' Обнаружен crash report.'}
+              </p>
+              {diag && diag.crash_reports.length > 0 && (
+                <p className="muted">
+                  Отчёты: {diag.crash_reports.slice(0, 3).join(', ')}
+                </p>
+              )}
+              {diag && diag.log_tail.length > 0 && (
+                <button
+                  type="button"
+                  className="button button--ghost"
+                  onClick={() => setShowLogTail((value) => !value)}
+                >
+                  {showLogTail ? 'Скрыть лог' : 'Показать хвост лога'}
+                </button>
+              )}
+              {showLogTail && diag && (
+                <pre className="log-tail mono">{diag.log_tail.join('\n')}</pre>
+              )}
+            </div>
           )}
           {launchError && <p className="notice notice--error">{launchError}</p>}
           {logMessage && <p className="muted">{logMessage}</p>}
@@ -213,6 +265,18 @@ export default function LaunchPanel({ instance }: Props) {
               <button type="button" className="button button--ghost" onClick={handleOpenLog}>
                 Открыть лог
               </button>
+            )}
+            {game?.state === 'exited' && (
+              <>
+                <button type="button" className="button button--ghost" onClick={handleOpenFolder}>
+                  Папка игры
+                </button>
+                {diag?.latest_crash_report && (
+                  <button type="button" className="button button--ghost" onClick={handleOpenCrash}>
+                    Crash report
+                  </button>
+                )}
+              </>
             )}
           </div>
         </>

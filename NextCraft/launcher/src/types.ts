@@ -163,3 +163,17 @@ export interface GameStatus {
   started_at: string | null;
   log_path: string | null;
 }
+
+export interface GameDiagnostics {
+  instance_id: string;
+  running: boolean;
+  pid: number | null;
+  state: string;
+  exit_code: number | null;
+  started_at: string | null;
+  log_path: string | null;
+  log_tail: string[];
+  game_dir: string | null;
+  latest_crash_report: string | null;
+  crash_reports: string[];
+}
