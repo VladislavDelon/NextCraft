@@ -50,6 +50,8 @@ function Progress({ state }: { state: InstallState }) {
 export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
   const mcVersion = instance.minecraft_version ?? '';
   const isVanilla = instance.loader_type === 'vanilla';
+  const isNeoforge = instance.loader_type === 'neoforge';
+  const loaderVersion = instance.loader_version ?? '';
   const requiredJava = mcVersion === '1.21.1' ? 21 : null;
 
   const [javaList, setJavaList] = useState<JavaInfo[]>([]);
@@ -142,8 +144,8 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
 
   const handleInstall = () => {
     setMcError(null);
-    api
-      .startMinecraftInstall(instance.id)
+    const start = isNeoforge ? api.startNeoforgeInstall(instance.id) : api.startMinecraftInstall(instance.id);
+    start
       .then((jobId) => api.installStatus(jobId))
       .then((state) => {
         if (state) setMcJob(state);
@@ -201,17 +203,22 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
   return (
     <div className="settings-list">
       <section className="install-section">
-        <h3>Установка Minecraft {mcVersion}</h3>
+        <h3>
+          Установка {isNeoforge ? `NeoForge ${loaderVersion}` : 'Minecraft'} {mcVersion}
+        </h3>
         <p className="muted">
-          Vanilla {mcVersion}. Файлы загружаются из официальных источников Mojang в общие каталоги
-          shared/versions, shared/libraries и shared/assets.
+          {isNeoforge
+            ? `NeoForge ${loaderVersion} для Minecraft ${mcVersion}. Сначала устанавливается Vanilla-база, затем официальный NeoForge installer загружает библиотеки в shared/libraries и создаёт профиль neoforge-${loaderVersion}.`
+            : `Vanilla ${mcVersion}. Файлы загружаются из официальных источников Mojang в общие каталоги shared/versions, shared/libraries и shared/assets.`}
         </p>
 
         {installed ? (
           <div className="notice notice--ok">
-            Minecraft {mcVersion} Vanilla установлена и проверена.
+            {isNeoforge
+              ? `NeoForge ${loaderVersion} для Minecraft ${mcVersion} установлена и проверена.`
+              : `Minecraft ${mcVersion} Vanilla установлена и проверена.`}
           </div>
-        ) : isVanilla ? (
+        ) : isVanilla || isNeoforge ? (
           <div className="install-actions">
             <button
               type="button"
@@ -219,7 +226,11 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
               onClick={handleInstall}
               disabled={mcRunning}
             >
-              {mcRunning ? 'Установка…' : 'Установить Minecraft'}
+              {mcRunning
+                ? 'Установка…'
+                : isNeoforge
+                  ? `Установить NeoForge ${loaderVersion}`
+                  : 'Установить Minecraft'}
             </button>
             {mcJob && mcJob.status !== 'running' && mcJob.status !== 'done' && (
               <span className="muted">

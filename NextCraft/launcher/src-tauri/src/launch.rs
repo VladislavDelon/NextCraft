@@ -206,6 +206,7 @@ fn build_placeholders(
     insert(&mut vars, "version_type", version_type);
     insert(&mut vars, "natives_directory", natives_dir.display().to_string());
     insert(&mut vars, "library_directory", libraries_dir.display().to_string());
+    insert(&mut vars, "classpath_separator", ";".to_string());
     insert(&mut vars, "classpath", classpath.to_string());
     insert(&mut vars, "launcher_name", "nextcraft".to_string());
     insert(&mut vars, "launcher_version", env!("CARGO_PKG_VERSION").to_string());
@@ -215,7 +216,44 @@ fn build_placeholders(
     Ok(vars)
 }
 
+/// Version-profile directory name under `shared/versions`. For Vanilla this
+/// is the Minecraft version; for NeoForge it is `neoforge-<loader_version>`
+/// as produced by the official installer. The value is embedded in
+/// filesystem paths, so it is restricted to a safe character set.
+fn profile_id_for(instance: &Instance) -> Result<String, String> {
+    let safe = |value: &str| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    };
+    match instance.loader_type {
+        Some(LoaderType::Vanilla) => {
+            let version = instance
+                .minecraft_version
+                .clone()
+                .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+            if !safe(&version) {
+                return Err(format!("invalid minecraft_version: {version:?}"));
+            }
+            Ok(version)
+        }
+        Some(LoaderType::NeoForge) => {
+            let loader = instance
+                .loader_version
+                .clone()
+                .ok_or_else(|| "instance has no loader_version".to_string())?;
+            if !safe(&loader) {
+                return Err(format!("invalid loader_version: {loader:?}"));
+            }
+            Ok(format!("neoforge-{loader}"))
+        }
+        _ => Err("only Vanilla and NeoForge loaders are supported by the launch engine".to_string()),
+    }
+}
+
 /// Builds the full command line for `java` from the official version JSON.
+/// `version` must be the resolved (inheritance-merged) profile JSON.
 /// Pure with respect to the file system except reading the version JSON that
 /// is passed in; used by both the real launch path and unit tests.
 #[allow(clippy::too_many_arguments)]
@@ -230,22 +268,21 @@ pub fn build_launch_plan(
     if instance.game_type != GameType::MinecraftOriginal {
         return Err("NextCraft Engine cannot be launched by the Minecraft launch engine".to_string());
     }
-    if instance.loader_type != Some(LoaderType::Vanilla) {
-        return Err("only Vanilla Minecraft is supported by the launch engine".to_string());
-    }
-    let version_id = instance
+    let mc_version = instance
         .minecraft_version
         .clone()
         .ok_or_else(|| "instance has no minecraft_version".to_string())?;
-    if version_id != SUPPORTED_VERSION {
+    if mc_version != SUPPORTED_VERSION {
         return Err(format!("launch supports only Minecraft {SUPPORTED_VERSION}"));
     }
+    let profile_id = profile_id_for(instance)?;
+    let is_neoforge = instance.loader_type == Some(LoaderType::NeoForge);
 
     let shared = data_root.join("shared");
     let libraries_dir = shared.join("libraries");
     let assets_dir = shared.join("assets");
-    let version_dir = shared.join("versions").join(&version_id);
-    let natives_dir = shared.join("natives").join(&version_id);
+    let version_dir = shared.join("versions").join(&profile_id);
+    let natives_dir = shared.join("natives").join(&mc_version);
     let game_dir = data_root
         .join("instances")
         .join(&instance.id)
@@ -258,15 +295,25 @@ pub fn build_launch_plan(
         .ok_or_else(|| "version json has no mainClass".to_string())?
         .to_string();
 
-    // Classpath: client.jar + every non-native library artifact allowed on
-    // Windows x64. Native classifier jars are extracted to natives dir and are
-    // intentionally not on the classpath.
-    let mut classpath_entries = vec![version_dir.join("client.jar")];
+    // Classpath. Vanilla: client.jar + every non-native library artifact
+    // allowed on Windows x64. NeoForge (per NeoForge's own production
+    // launcher): merged library artifacts first, then the profile jar
+    // `versions/<profile>/<profile>.jar` — a copy of the vanilla client.jar
+    // produced at install time — as the last classpath entry. Native
+    // classifier jars are extracted to the natives dir and are never on the
+    // classpath.
+    let mut classpath_entries = Vec::new();
+    if !is_neoforge {
+        classpath_entries.push(version_dir.join("client.jar"));
+    }
     for artifact in minecraft::library_artifacts(version) {
         if artifact.is_native {
             continue;
         }
         classpath_entries.push(safe_join(&libraries_dir, &artifact.path)?);
+    }
+    if is_neoforge {
+        classpath_entries.push(version_dir.join(format!("{profile_id}.jar")));
     }
     let classpath = classpath_entries
         .iter()
@@ -276,7 +323,7 @@ pub fn build_launch_plan(
 
     let vars = build_placeholders(
         version,
-        &version_id,
+        &profile_id,
         &game_dir,
         &assets_dir,
         &index_id,
@@ -498,14 +545,11 @@ impl LaunchManager {
             .cloned()
     }
 
-    /// Extracts native libraries into the shared per-version natives dir.
-    /// Extraction is idempotent; files are only written inside shared/natives.
-    fn ensure_natives(&self, version_json: &Value) -> Result<(), String> {
-        let version_id = version_json
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "version json has no id".to_string())?;
-        let natives_dir = self.natives_dir(version_id);
+    /// Extracts native libraries into the shared natives dir keyed by the
+    /// Minecraft version (NeoForge reuses the Vanilla natives). Extraction is
+    /// idempotent; files are only written inside shared/natives.
+    fn ensure_natives(&self, version_json: &Value, natives_key: &str) -> Result<(), String> {
+        let natives_dir = self.natives_dir(natives_key);
         let has_dll = natives_dir.exists()
             && walkdir::WalkDir::new(&natives_dir)
                 .into_iter()
@@ -566,25 +610,60 @@ impl LaunchManager {
             })
     }
 
+    /// Loads the launch profile for an instance: the version JSON under
+    /// `shared/versions/<profile>/<profile>.json` with the `inheritsFrom`
+    /// chain resolved into a single merged document. Returns the profile id
+    /// (`1.21.1` for Vanilla, `neoforge-<version>` for NeoForge) and the
+    /// merged JSON.
+    fn load_profile(&self, instance: &Instance) -> Result<(String, Value), String> {
+        let profile_id = profile_id_for(instance)?;
+        let versions_dir = self.shared_dir().join("versions");
+        let json = minecraft::resolve_version(&versions_dir, &profile_id).map_err(|error| {
+            if error.contains("is not installed") {
+                format!("{error}; install it first")
+            } else {
+                error
+            }
+        })?;
+        Ok((profile_id, json))
+    }
+
     /// Verifies that all files required for launch are present and intact:
     /// client.jar, libraries and the asset index by SHA-1, asset objects by
-    /// presence in the objects store.
-    fn check_installed(&self, version_id: &str, version_json: &Value) -> Result<(), String> {
-        let version_dir = self
-            .shared_dir()
-            .join("versions")
-            .join(version_id);
+    /// presence in the objects store. `version_json` is the merged profile
+    /// document; `mc_version` selects the Vanilla base directories.
+    fn check_installed(
+        &self,
+        instance: &Instance,
+        mc_version: &str,
+        profile_id: &str,
+        version_json: &Value,
+    ) -> Result<(), String> {
+        let vanilla_dir = self.shared_dir().join("versions").join(mc_version);
         let (client_sha1, _url, client_size) = minecraft::client_download(version_json)?;
-        if !download::verify_file(&version_dir.join("client.jar"), &client_sha1, client_size) {
+        if !download::verify_file(&vanilla_dir.join("client.jar"), &client_sha1, client_size) {
             return Err("client.jar failed integrity check; reinstall Minecraft".to_string());
         }
         for artifact in minecraft::library_artifacts(version_json) {
             let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
             if !download::verify_file(&dest, &artifact.sha1, artifact.size) {
                 return Err(format!(
-                    "library failed integrity check: {}; reinstall Minecraft",
+                    "library failed integrity check: {}; reinstall",
                     artifact.path
                 ));
+            }
+        }
+        if instance.loader_type == Some(LoaderType::NeoForge) {
+            // The profile jar is a byte-identical copy of the vanilla
+            // client.jar produced by the installer; verify it against the
+            // same checksum.
+            let game_jar = self
+                .shared_dir()
+                .join("versions")
+                .join(profile_id)
+                .join(format!("{profile_id}.jar"));
+            if !download::verify_file(&game_jar, &client_sha1, client_size) {
+                return Err("NeoForge profile jar failed integrity check; reinstall NeoForge".to_string());
             }
         }
         let (index_id, _url, index_sha1, index_size) = minecraft::asset_index(version_json)?;
@@ -626,14 +705,16 @@ impl LaunchManager {
         if instance.status != InstanceStatus::Installed {
             return Err("Minecraft is not installed for this instance".to_string());
         }
-        if instance.loader_type != Some(LoaderType::Vanilla) {
-            return Err("only Vanilla Minecraft is supported by the launch engine".to_string());
+        if instance.loader_type != Some(LoaderType::Vanilla)
+            && instance.loader_type != Some(LoaderType::NeoForge)
+        {
+            return Err("only Vanilla and NeoForge loaders are supported by the launch engine".to_string());
         }
-        let version_id = instance
+        let mc_version = instance
             .minecraft_version
             .clone()
             .ok_or_else(|| "instance has no minecraft_version".to_string())?;
-        if version_id != SUPPORTED_VERSION {
+        if mc_version != SUPPORTED_VERSION {
             return Err(format!("launch supports only Minecraft {SUPPORTED_VERSION}"));
         }
         if let Some(slot) = self.slot(instance_id) {
@@ -643,20 +724,9 @@ impl LaunchManager {
             }
         }
 
-        let version_dir = self
-            .shared_dir()
-            .join("versions")
-            .join(&version_id);
-        let version_json_path = version_dir.join(format!("{version_id}.json"));
-        let version_json: Value = serde_json::from_slice(
-            &fs::read(&version_json_path).map_err(|_| {
-                format!("Minecraft {version_id} is not installed; install it first")
-            })?,
-        )
-        .map_err(|error| format!("failed to parse version json: {error}"))?;
-
-        self.check_installed(&version_id, &version_json)?;
-        self.ensure_natives(&version_json)?;
+        let (profile_id, version_json) = self.load_profile(&instance)?;
+        self.check_installed(&instance, &mc_version, &profile_id, &version_json)?;
+        self.ensure_natives(&version_json, &mc_version)?;
         let java = self.resolve_java(&instance, &version_json)?;
         let memory_mb = instance.memory_settings.memory_mb.clamp(512, 65536);
 
@@ -1244,6 +1314,7 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("NextCraft Engine"));
 
+        // NeoForge is supported since Stage L5; Fabric remains rejected.
         let neoforge = store
             .create(CreateInstanceInput {
                 name: "Neo".to_string(),
@@ -1253,7 +1324,7 @@ mod tests {
                 loader_version: Some("21.1.238".to_string()),
             })
             .unwrap();
-        let err = build_launch_plan(
+        build_launch_plan(
             &data_root,
             &neoforge,
             &version_json(),
@@ -1261,8 +1332,27 @@ mod tests {
             4096,
             &session(),
         )
+        .unwrap();
+
+        let fabric = store
+            .create(CreateInstanceInput {
+                name: "Fab".to_string(),
+                game_type: GameType::MinecraftOriginal,
+                minecraft_version: Some(SUPPORTED_VERSION.to_string()),
+                loader_type: Some(LoaderType::Fabric),
+                loader_version: Some("0.16.0".to_string()),
+            })
+            .unwrap();
+        let err = build_launch_plan(
+            &data_root,
+            &fabric,
+            &version_json(),
+            Path::new("java"),
+            4096,
+            &session(),
+        )
         .unwrap_err();
-        assert!(err.contains("Vanilla"));
+        assert!(err.contains("Vanilla and NeoForge"));
     }
 
     #[test]
@@ -1578,6 +1668,131 @@ mod tests {
         assert_eq!(manager.status("inst-x").unwrap().state, "exited");
         let _ = foreign.kill();
         foreign.wait().ok();
+    }
+
+    fn neoforge_merged_json() -> Value {
+        // Mirrors the real neoforge-21.1.268 profile: inheritsFrom 1.21.1,
+        // BootstrapLauncher main class, --fml.* game args and a module-path
+        // -p argument using ${library_directory}/${classpath_separator}.
+        let parent = version_json();
+        let child = json!({
+            "id": "neoforge-21.1.268",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments": {
+                "game": [
+                    "--fml.neoForgeVersion", "21.1.268",
+                    "--fml.mcVersion", "1.21.1",
+                    "--launchTarget", "forgeclient"
+                ],
+                "jvm": [
+                    "-DlibraryDirectory=${library_directory}",
+                    "-DignoreList=client-extra,${version_name}.jar",
+                    "-p",
+                    "${library_directory}/cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar${classpath_separator}x.jar",
+                    "--add-modules", "ALL-MODULE-PATH"
+                ]
+            },
+            "libraries": [
+                {
+                    "name": "cpw.mods:bootstraplauncher:2.0.2",
+                    "downloads": {
+                        "artifact": {
+                            "path": "cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar",
+                            "url": "https://maven.neoforged.net/x.jar",
+                            "sha1": "nfsha",
+                            "size": 10
+                        }
+                    }
+                }
+            ]
+        });
+        minecraft::merge_versions(&parent, &child)
+    }
+
+    #[test]
+    fn neoforge_plan_uses_merged_profile_and_game_jar_last() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let store = InstanceStore::new(data_root.join("instances"));
+        let instance = store
+            .create(CreateInstanceInput {
+                name: "NF".to_string(),
+                game_type: GameType::MinecraftOriginal,
+                minecraft_version: Some(SUPPORTED_VERSION.to_string()),
+                loader_type: Some(LoaderType::NeoForge),
+                loader_version: Some("21.1.268".to_string()),
+            })
+            .unwrap();
+        let merged = neoforge_merged_json();
+        let plan = build_launch_plan(
+            &data_root,
+            &instance,
+            &merged,
+            Path::new("java"),
+            4096,
+            &session(),
+        )
+        .unwrap();
+        // NeoForge placeholders resolve: library_directory, classpath_separator,
+        // version_name = profile id.
+        let joined = plan.args.join("\n");
+        assert!(plan.args.contains(&"cpw.mods.bootstraplauncher.BootstrapLauncher".to_string()));
+        assert!(joined.contains("--fml.neoForgeVersion\n21.1.268"));
+        assert!(joined.contains("--username\nTestPlayer"), "parent game args must be kept");
+        assert!(joined.contains("-DignoreList=client-extra,neoforge-21.1.268.jar"));
+        assert!(!joined.contains("${"), "unresolved placeholder: {joined}");
+        assert!(!joined.contains("--demo"));
+        // Classpath: merged libraries, then the profile jar LAST.
+        let cp_index = plan.args.iter().position(|a| a == "-cp").unwrap();
+        let classpath = &plan.args[cp_index + 1];
+        let entries: Vec<&str> = classpath.split(';').collect();
+        assert!(entries.iter().any(|e| e.contains("lib-1.0.jar")));
+        assert!(entries.iter().any(|e| e.contains("bootstraplauncher-2.0.2.jar")));
+        assert!(entries.last().unwrap().ends_with("neoforge-21.1.268.jar"));
+        assert!(!entries.iter().any(|e| e.ends_with("client.jar")));
+    }
+
+    #[test]
+    fn fabric_loader_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let store = InstanceStore::new(data_root.join("instances"));
+        let instance = store
+            .create(CreateInstanceInput {
+                name: "Fabric".to_string(),
+                game_type: GameType::MinecraftOriginal,
+                minecraft_version: Some(SUPPORTED_VERSION.to_string()),
+                loader_type: Some(LoaderType::Fabric),
+                loader_version: Some("0.16.0".to_string()),
+            })
+            .unwrap();
+        let err = build_launch_plan(
+            &data_root,
+            &instance,
+            &version_json(),
+            Path::new("java"),
+            4096,
+            &session(),
+        )
+        .unwrap_err();
+        assert!(err.contains("Vanilla and NeoForge"));
+    }
+
+    #[test]
+    fn profile_id_rejects_unsafe_versions() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(CreateInstanceInput {
+                name: "Evil".to_string(),
+                game_type: GameType::MinecraftOriginal,
+                minecraft_version: Some("1.21.1".to_string()),
+                loader_type: Some(LoaderType::NeoForge),
+                loader_version: Some("..\\..\\evil".to_string()),
+            })
+            .unwrap();
+        assert!(profile_id_for(&instance).is_err());
     }
 
     #[test]

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { createInstance } from '../api';
+import { useEffect, useState } from 'react';
+import { createInstance, neoforgeVersions } from '../api';
 import type { CreateInstanceInput, GameType, LoaderType } from '../types';
 
 interface Props {
@@ -31,9 +31,32 @@ export default function NewInstancePage({ onBack }: Props) {
   const [gameType, setGameType] = useState<GameType>('minecraft_original');
   const [minecraftVersion, setMinecraftVersion] = useState('1.21.1');
   const [loaderType, setLoaderType] = useState<LoaderType>('neoforge');
-  const [loaderVersion, setLoaderVersion] = useState('21.1.238');
+  const [loaderVersion, setLoaderVersion] = useState('21.1.268');
+  const [nfVersions, setNfVersions] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (loaderType !== 'neoforge' || minecraftVersion !== '1.21.1') {
+      setNfVersions([]);
+      return;
+    }
+    let alive = true;
+    neoforgeVersions()
+      .then((versions) => {
+        if (!alive) return;
+        setNfVersions(versions);
+        setLoaderVersion((prev) =>
+          versions.includes(prev) ? prev : versions[0] ?? prev,
+        );
+      })
+      .catch(() => {
+        if (alive) setNfVersions([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loaderType, minecraftVersion]);
 
   const isOriginal = gameType === 'minecraft_original';
   const nameValid = name.trim().length > 0;
@@ -174,14 +197,32 @@ export default function NewInstancePage({ onBack }: Props) {
             </div>
             <div className="field">
               <label htmlFor="loader-version">Версия загрузчика</label>
-              <input
-                id="loader-version"
-                className="input"
-                value={loaderVersion}
-                onChange={(event) => setLoaderVersion(event.target.value)}
-                placeholder={loaderPlaceholder(loaderType)}
-                disabled={loaderType === 'vanilla'}
-              />
+              {loaderType === 'neoforge' && minecraftVersion === '1.21.1' && nfVersions.length > 0 ? (
+                <select
+                  id="loader-version"
+                  className="select"
+                  value={loaderVersion}
+                  onChange={(event) => setLoaderVersion(event.target.value)}
+                >
+                  {nfVersions.map((version) => (
+                    <option key={version} value={version}>
+                      {version}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  id="loader-version"
+                  className="input"
+                  value={loaderVersion}
+                  onChange={(event) => setLoaderVersion(event.target.value)}
+                  placeholder={loaderPlaceholder(loaderType)}
+                  disabled={loaderType === 'vanilla'}
+                />
+              )}
+              {loaderType === 'neoforge' && minecraftVersion === '1.21.1' && nfVersions.length === 0 && (
+                <p className="field__hint">Список версий NeoForge недоступен — укажите версию вручную (формат 21.1.x).</p>
+              )}
             </div>
           </>
         )}

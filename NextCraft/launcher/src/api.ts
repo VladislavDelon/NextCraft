@@ -79,6 +79,14 @@ export function startMinecraftInstall(instanceId: string): Promise<string> {
   return invoke<string>('start_minecraft_install', { instanceId });
 }
 
+export function neoforgeVersions(): Promise<string[]> {
+  return invoke<string[]>('neoforge_versions');
+}
+
+export function startNeoforgeInstall(instanceId: string): Promise<string> {
+  return invoke<string>('start_neoforge_install', { instanceId });
+}
+
 export function installStatus(jobId: string): Promise<InstallState | null> {
   return invoke<InstallState | null>('install_status', { jobId });
 }

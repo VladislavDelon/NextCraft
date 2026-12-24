@@ -1,4 +1,6 @@
 use serde_json::Value;
+use std::collections::HashSet;
+use std::path::Path;
 use ureq::Agent;
 
 use crate::download::USER_AGENT;
@@ -240,6 +242,113 @@ pub fn asset_url(hash: &str) -> String {
     )
 }
 
+/// Dedup key for inherited-profile libraries: Maven `group:artifact` plus
+/// classifier/extension, with the version segment removed. Matches the
+/// semantics used by NeoForge's own production launcher: a child profile
+/// overrides the same library from a parent regardless of version.
+fn library_dedup_key(name: &str) -> String {
+    let parts: Vec<&str> = name.split(':').collect();
+    if parts.len() < 3 {
+        return name.to_string();
+    }
+    let mut key = format!("{}:{}", parts[0], parts[1]);
+    if parts.len() > 3 {
+        key.push(':');
+        key.push_str(&parts[3..].join(":"));
+    }
+    key
+}
+
+/// Merges a child version JSON over its parent, following the semantics the
+/// official launcher and NeoForge's production launcher use:
+/// - scalar fields: child wins when present, parent value otherwise;
+/// - `libraries`: child entries first, parent entries appended unless the
+///   same `group:artifact[:classifier]` was already provided by the child;
+/// - `arguments.jvm`/`arguments.game`: parent entries followed by child
+///   entries (both contribute, parent first).
+pub fn merge_versions(parent: &Value, child: &Value) -> Value {
+    let mut merged = parent.clone();
+    let (Some(target), Some(source)) = (merged.as_object_mut(), child.as_object()) else {
+        return merged;
+    };
+    for (key, value) in source {
+        if key != "libraries" && key != "arguments" {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+
+    let mut libraries = Vec::new();
+    let mut seen = HashSet::new();
+    for version in [child, parent] {
+        if let Some(entries) = version.get("libraries").and_then(Value::as_array) {
+            for entry in entries {
+                let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
+                if seen.insert(library_dedup_key(name)) {
+                    libraries.push(entry.clone());
+                }
+            }
+        }
+    }
+    target.insert("libraries".to_string(), Value::Array(libraries));
+
+    let mut arguments = serde_json::Map::new();
+    for kind in ["jvm", "game"] {
+        let mut entries = Vec::new();
+        for version in [parent, child] {
+            if let Some(list) = version
+                .get("arguments")
+                .and_then(|args| args.get(kind))
+                .and_then(Value::as_array)
+            {
+                entries.extend(list.iter().cloned());
+            }
+        }
+        if !entries.is_empty() {
+            arguments.insert(kind.to_string(), Value::Array(entries));
+        }
+    }
+    if !arguments.is_empty() {
+        target.insert("arguments".to_string(), Value::Object(arguments));
+    }
+    merged
+}
+
+fn load_version_json(dir: &Path, id: &str) -> Result<Value, String> {
+    let path = dir.join(id).join(format!("{id}.json"));
+    let bytes = std::fs::read(&path)
+        .map_err(|_| format!("version {id} is not installed ({})", path.display()))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("failed to parse version json for {id}: {error}"))
+}
+
+/// Loads a version profile from `<dir>/<id>/<id>.json` and resolves the
+/// `inheritsFrom` chain, returning a single merged JSON document. Child
+/// profiles take precedence; parent metadata (assets, java version, vanilla
+/// libraries and arguments) is preserved.
+pub fn resolve_version(dir: &Path, id: &str) -> Result<Value, String> {
+    let mut chain = Vec::new();
+    let mut current = id.to_string();
+    for _ in 0..8 {
+        let version = load_version_json(dir, &current)?;
+        let parent = version
+            .get("inheritsFrom")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        chain.push(version);
+        match parent {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    let mut merged = chain
+        .pop()
+        .ok_or_else(|| format!("version {id} produced an empty inheritance chain"))?;
+    while let Some(child) = chain.pop() {
+        merged = merge_versions(&merged, &child);
+    }
+    Ok(merged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +498,87 @@ mod tests {
         let objects = asset_objects(&index);
         assert_eq!(objects.len(), 2);
         assert_eq!(asset_url("abcdef0123456789"), "https://resources.download.minecraft.net/ab/abcdef0123456789");
+    }
+
+    #[test]
+    fn merge_versions_child_wins_and_dedups_libraries() {
+        let parent = json!({
+            "id": "1.21.1",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": { "id": "17" },
+            "libraries": [
+                { "name": "com.example:shared:1.0" },
+                { "name": "com.example:parent-only:2.0" }
+            ],
+            "arguments": {
+                "jvm": ["-Dparent=1"],
+                "game": ["--parent"]
+            }
+        });
+        let child = json!({
+            "id": "neoforge-21.1.1",
+            "inheritsFrom": "1.21.1",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "libraries": [
+                { "name": "com.example:shared:9.9" },
+                { "name": "net.neoforged:loader:4.0" }
+            ],
+            "arguments": {
+                "jvm": ["-Dchild=1"],
+                "game": ["--fml.neoForgeVersion", "21.1.1"]
+            }
+        });
+        let merged = merge_versions(&parent, &child);
+        assert_eq!(merged["mainClass"], "cpw.mods.bootstraplauncher.BootstrapLauncher");
+        assert_eq!(merged["assetIndex"]["id"], "17");
+        let libs: Vec<&str> = merged["libraries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["name"].as_str().unwrap())
+            .collect();
+        // Child libraries come first; the parent's duplicate is dropped and
+        // parent-only libraries are kept.
+        assert_eq!(
+            libs,
+            vec![
+                "com.example:shared:9.9",
+                "net.neoforged:loader:4.0",
+                "com.example:parent-only:2.0"
+            ]
+        );
+        let jvm: Vec<&str> = merged["arguments"]["jvm"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(jvm, vec!["-Dparent=1", "-Dchild=1"]);
+        let game: Vec<&str> = merged["arguments"]["game"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(game, vec!["--parent", "--fml.neoForgeVersion", "21.1.1"]);
+    }
+
+    #[test]
+    fn resolve_version_follows_inherits_from() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for (id, body) in [
+            ("1.21.1", r#"{"id":"1.21.1","mainClass":"mc.Main","libraries":[{"name":"a:b:1"}],"arguments":{"game":["--vanilla"]}}"#),
+            ("neoforge-21.1.1", r#"{"id":"neoforge-21.1.1","inheritsFrom":"1.21.1","mainClass":"nf.Main","libraries":[{"name":"c:d:2"}],"arguments":{"game":["--nf"]}}"#),
+        ] {
+            let version_dir = dir.join(id);
+            std::fs::create_dir_all(&version_dir).unwrap();
+            std::fs::write(version_dir.join(format!("{id}.json")), body).unwrap();
+        }
+        let merged = resolve_version(dir, "neoforge-21.1.1").unwrap();
+        assert_eq!(merged["mainClass"], "nf.Main");
+        assert_eq!(merged["libraries"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["arguments"]["game"].as_array().unwrap().len(), 2);
+        assert!(resolve_version(dir, "missing").is_err());
     }
 }

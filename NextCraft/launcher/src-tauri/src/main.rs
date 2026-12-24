@@ -8,6 +8,7 @@ mod instances;
 mod java;
 mod launch;
 mod minecraft;
+mod neoforge;
 mod paths;
 
 fn main() {
@@ -42,6 +43,8 @@ fn main() {
             commands::minecraft_versions,
             commands::minecraft_version_info,
             commands::start_minecraft_install,
+            commands::start_neoforge_install,
+            commands::neoforge_versions,
             commands::install_status,
             commands::install_status_for_instance,
             commands::cancel_install,

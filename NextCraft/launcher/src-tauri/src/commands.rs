@@ -223,6 +223,24 @@ pub fn verify_instance(
 }
 
 #[tauri::command]
+pub fn neoforge_versions() -> Result<Vec<String>, String> {
+    let client = http_agent();
+    let versions = crate::neoforge::list_versions(&client)?;
+    info!("neoforge_versions -> {} releases", versions.len());
+    Ok(versions)
+}
+
+#[tauri::command]
+pub fn start_neoforge_install(
+    instance_id: String,
+    manager: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let job_id = manager.start_neoforge_install(&instance_id)?;
+    info!("start_neoforge_install -> job {job_id} for {instance_id}");
+    Ok(job_id)
+}
+
+#[tauri::command]
 pub fn start_java_install(manager: State<'_, InstallManager>) -> Result<String, String> {
     let job_id = manager.start_java_install()?;
     info!("start_java_install -> job {job_id}");
