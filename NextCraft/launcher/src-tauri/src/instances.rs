@@ -450,6 +450,14 @@ impl InstanceStore {
         Self::read_instance(&dir, Some(&canonical_id))
     }
 
+    pub fn set_status(&self, id: &str, status: InstanceStatus) -> Result<Instance, String> {
+        let mut instance = self.get(id)?;
+        instance.status = status;
+        instance.updated_at = now();
+        self.save(&instance)?;
+        Ok(instance)
+    }
+
     pub fn create(&self, input: CreateInstanceInput) -> Result<Instance, String> {
         let name = validate_name(&input.name)?;
         let id = Uuid::new_v4().to_string();

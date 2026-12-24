@@ -87,3 +87,40 @@ export interface EnsureDataDirResult {
   rootExisted: boolean;
   createdDirs: string[];
 }
+
+export interface JavaInfo {
+  path: string;
+  version: string;
+  spec_version: number;
+  compatible: boolean;
+  managed: boolean;
+  source: string;
+}
+
+export type JobStatus = 'running' | 'done' | 'error' | 'cancelled';
+
+export interface InstallState {
+  job_id: string;
+  instance_id: string;
+  version: string;
+  stage: string;
+  current: string;
+  done: number;
+  total: number;
+  bytes_done: number;
+  bytes_total: number;
+  percent: number;
+  status: JobStatus;
+  error: string | null;
+  result: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface VerifyReport {
+  version: string;
+  checked: number;
+  missing: number;
+  corrupt: number;
+  ok: boolean;
+}

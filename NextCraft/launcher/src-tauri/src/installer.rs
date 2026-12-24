@@ -1,0 +1,950 @@
+use crate::download;
+use crate::instances::{GameType, InstanceStatus, InstanceStore, LoaderType};
+use crate::minecraft;
+use serde::Serialize;
+use serde_json::Value;
+use ureq::Agent;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use uuid::Uuid;
+use walkdir::WalkDir;
+
+const SUPPORTED_VERSION: &str = "1.21.1";
+const JAVA_RUNTIME_URL: &str =
+    "https://api.adoptium.net/v3/binary/latest/21/ga/windows/x64/jre/hotspot/normal/eclipse";
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    Running,
+    Done,
+    Error,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct InstallState {
+    pub job_id: String,
+    pub instance_id: String,
+    pub version: String,
+    pub stage: String,
+    pub current: String,
+    pub done: usize,
+    pub total: usize,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub percent: f64,
+    pub status: JobStatus,
+    pub error: Option<String>,
+    pub result: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+impl InstallState {
+    fn new(job_id: &str, instance_id: &str, version: &str) -> Self {
+        Self {
+            job_id: job_id.to_string(),
+            instance_id: instance_id.to_string(),
+            version: version.to_string(),
+            stage: "queued".to_string(),
+            current: String::new(),
+            done: 0,
+            total: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            percent: 0.0,
+            status: JobStatus::Running,
+            error: None,
+            result: None,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            finished_at: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct VerifyReport {
+    pub version: String,
+    pub checked: usize,
+    pub missing: usize,
+    pub corrupt: usize,
+    pub ok: bool,
+}
+
+struct Inner {
+    data_root: PathBuf,
+    jobs: Mutex<HashMap<String, Arc<Mutex<InstallState>>>>,
+    cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    instance_jobs: Mutex<HashMap<String, String>>,
+    active_instances: Mutex<HashSet<String>>,
+    active_versions: Mutex<HashSet<String>>,
+}
+
+#[derive(Clone)]
+pub struct InstallManager {
+    inner: Arc<Inner>,
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+fn build_agent(read_timeout_secs: u64) -> Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(30))
+        .timeout_read(std::time::Duration::from_secs(read_timeout_secs))
+        .build()
+}
+
+fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || !path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(format!("unsafe relative path: {rel}"));
+    }
+    Ok(base.join(path))
+}
+
+fn find_java_exe(dir: &Path) -> Option<PathBuf> {
+    for entry in WalkDir::new(dir).max_depth(4).into_iter().flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|name| name.to_str()) == Some("java.exe")
+            && path
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                == Some("bin")
+        {
+            return Some(path.to_path_buf());
+        }
+    }
+    None
+}
+
+impl InstallManager {
+    pub fn new(data_root: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                data_root,
+                jobs: Mutex::new(HashMap::new()),
+                cancels: Mutex::new(HashMap::new()),
+                instance_jobs: Mutex::new(HashMap::new()),
+                active_instances: Mutex::new(HashSet::new()),
+                active_versions: Mutex::new(HashSet::new()),
+            }),
+        }
+    }
+
+    fn shared_dir(&self) -> PathBuf {
+        self.inner.data_root.join("shared")
+    }
+
+    fn versions_dir(&self, version: &str) -> PathBuf {
+        self.shared_dir().join("versions").join(version)
+    }
+
+    fn libraries_dir(&self) -> PathBuf {
+        self.shared_dir().join("libraries")
+    }
+
+    fn assets_dir(&self) -> PathBuf {
+        self.shared_dir().join("assets")
+    }
+
+    fn assets_objects_dir(&self) -> PathBuf {
+        self.assets_dir().join("objects")
+    }
+
+    fn asset_indexes_dir(&self) -> PathBuf {
+        self.assets_dir().join("indexes")
+    }
+
+    fn natives_dir(&self, version: &str) -> PathBuf {
+        self.shared_dir().join("natives").join(version)
+    }
+
+    fn java_dir(&self) -> PathBuf {
+        self.shared_dir().join("java")
+    }
+
+    fn instances_dir(&self) -> PathBuf {
+        self.inner.data_root.join("instances")
+    }
+
+    fn update_state(&self, job_id: &str, update: impl FnOnce(&mut InstallState)) {
+        let jobs = self.inner.jobs.lock().expect("jobs lock");
+        if let Some(state) = jobs.get(job_id) {
+            let mut state = state.lock().expect("state lock");
+            update(&mut state);
+        }
+    }
+
+    fn state(&self, job_id: &str) -> Option<InstallState> {
+        let jobs = self.inner.jobs.lock().expect("jobs lock");
+        jobs.get(job_id).map(|state| state.lock().expect("state lock").clone())
+    }
+
+    fn cancel_flag(&self, job_id: &str) -> Option<Arc<AtomicBool>> {
+        self.inner
+            .cancels
+            .lock()
+            .expect("cancels lock")
+            .get(job_id)
+            .cloned()
+    }
+
+    fn register_job(
+        &self,
+        job_id: &str,
+        state: InstallState,
+        instance_id: Option<&str>,
+        version_key: &str,
+    ) {
+        self.inner
+            .jobs
+            .lock()
+            .expect("jobs lock")
+            .insert(job_id.to_string(), Arc::new(Mutex::new(state)));
+        self.inner
+            .cancels
+            .lock()
+            .expect("cancels lock")
+            .insert(job_id.to_string(), Arc::new(AtomicBool::new(false)));
+        if let Some(instance_id) = instance_id {
+            self.inner
+                .instance_jobs
+                .lock()
+                .expect("instance jobs lock")
+                .insert(instance_id.to_string(), job_id.to_string());
+            self.inner
+                .active_instances
+                .lock()
+                .expect("active instances lock")
+                .insert(instance_id.to_string());
+        }
+        self.inner
+            .active_versions
+            .lock()
+            .expect("active versions lock")
+            .insert(version_key.to_string());
+    }
+
+    fn finish_job(&self, job_id: &str, instance_id: &str, version_key: &str, result: Result<(), String>) {
+        let (status, error, result_text) = match result {
+            Ok(()) => (JobStatus::Done, None, self.state(job_id).and_then(|s| s.result)),
+            Err(message) => {
+                let status = if message == "cancelled" {
+                    JobStatus::Cancelled
+                } else {
+                    JobStatus::Error
+                };
+                (status, Some(message), None)
+            }
+        };
+        self.update_state(job_id, |state| {
+            state.status = status;
+            state.error = error;
+            state.result = result_text;
+            state.finished_at = Some(now());
+            state.percent = if status == JobStatus::Done { 100.0 } else { state.percent };
+        });
+        if !instance_id.is_empty() {
+            self.inner
+                .active_instances
+                .lock()
+                .expect("active instances lock")
+                .remove(instance_id);
+        }
+        self.inner
+            .active_versions
+            .lock()
+            .expect("active versions lock")
+            .remove(version_key);
+    }
+
+    pub fn start_minecraft_install(&self, instance_id: &str) -> Result<String, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("Minecraft install is only available for Minecraft Original".to_string());
+        }
+        if instance.loader_type != Some(LoaderType::Vanilla) {
+            return Err("NeoForge/Fabric installation is not part of Stage L4A".to_string());
+        }
+        let version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+        if version != SUPPORTED_VERSION {
+            return Err(format!(
+                "Stage L4A supports only Minecraft {SUPPORTED_VERSION} Vanilla"
+            ));
+        }
+
+        {
+            let active_instances = self.inner.active_instances.lock().expect("active instances lock");
+            if active_instances.contains(instance_id) {
+                return Err("install is already running for this instance".to_string());
+            }
+        }
+        {
+            let active_versions = self.inner.active_versions.lock().expect("active versions lock");
+            if active_versions.contains(&version) {
+                return Err(format!("install is already running for Minecraft {version}"));
+            }
+        }
+
+        let job_id = Uuid::new_v4().to_string();
+        let state = InstallState::new(&job_id, instance_id, &version);
+        self.register_job(&job_id, state, Some(instance_id), &version);
+
+        let manager = self.clone();
+        let job = job_id.clone();
+        let iid = instance_id.to_string();
+        thread::spawn(move || manager.run_install(&job, &iid));
+        Ok(job_id)
+    }
+
+    pub fn start_java_install(&self) -> Result<String, String> {
+        let version_key = "java-runtime".to_string();
+        {
+            let active_versions = self.inner.active_versions.lock().expect("active versions lock");
+            if active_versions.contains(&version_key) {
+                return Err("Java runtime install is already running".to_string());
+            }
+        }
+        let job_id = Uuid::new_v4().to_string();
+        let state = InstallState::new(&job_id, "", "java-21-temurin");
+        self.register_job(&job_id, state, None, &version_key);
+        let manager = self.clone();
+        let job = job_id.clone();
+        thread::spawn(move || manager.run_java_install(&job));
+        Ok(job_id)
+    }
+
+    fn run_install(&self, job_id: &str, instance_id: &str) {
+        let outcome = self.install_inner(job_id, instance_id);
+        let result = match outcome {
+            Ok(()) => self
+                .mark_installed(instance_id)
+                .map_err(|error| format!("files installed but failed to update instance.json: {error}")),
+            Err(error) => Err(error),
+        };
+        let version_key = self
+            .state(job_id)
+            .map(|state| state.version.clone())
+            .unwrap_or_else(|| SUPPORTED_VERSION.to_string());
+        self.finish_job(job_id, instance_id, &version_key, result);
+    }
+
+    fn run_java_install(&self, job_id: &str) {
+        let result = self.java_install_inner(job_id);
+        self.finish_job(job_id, "", "java-runtime", result);
+    }
+
+    fn mark_installed(&self, instance_id: &str) -> Result<(), String> {
+        let store = InstanceStore::new(self.instances_dir());
+        store.set_status(instance_id, InstanceStatus::Installed)?;
+        Ok(())
+    }
+
+    fn install_inner(&self, job_id: &str, instance_id: &str) -> Result<(), String> {
+        let client = build_agent(300);
+
+        self.update_state(job_id, |state| {
+            state.stage = "metadata".to_string();
+            state.current = "Fetching version manifest".to_string();
+        });
+        let manifest = minecraft::fetch_version_manifest(&client)?;
+        let version_url = minecraft::find_version_url(&manifest, SUPPORTED_VERSION)?;
+        let version_json = minecraft::fetch_version_json(&client, &version_url)?;
+
+        let version_dir = self.versions_dir(SUPPORTED_VERSION);
+        fs::create_dir_all(&version_dir)
+            .map_err(|error| format!("failed to create {}: {error}", version_dir.display()))?;
+        fs::write(
+            version_dir.join(format!("{SUPPORTED_VERSION}.json")),
+            serde_json::to_vec_pretty(&version_json)
+                .map_err(|error| format!("failed to serialize version json: {error}"))?,
+        )
+        .map_err(|error| format!("failed to write version json: {error}"))?;
+
+        let (client_sha1, client_url, client_size) = minecraft::client_download(&version_json)?;
+        self.update_state(job_id, |state| {
+            state.stage = "client".to_string();
+            state.current = "client.jar".to_string();
+            state.total = 1;
+            state.done = 0;
+            state.bytes_total = client_size;
+            state.bytes_done = 0;
+        });
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        download::download_to_path(
+            &client,
+            &client_url,
+            &version_dir.join("client.jar"),
+            &client_sha1,
+            client_size,
+            &*cancel,
+            &|bytes| {
+                self.update_state(job_id, |state| {
+                    state.bytes_done = state.bytes_done.saturating_add(bytes);
+                    state.percent = if state.bytes_total > 0 {
+                        (state.bytes_done as f64 / state.bytes_total as f64 * 100.0).min(100.0)
+                    } else {
+                        0.0
+                    };
+                });
+            },
+        )?;
+        self.update_state(job_id, |state| {
+            state.done = 1;
+            state.percent = 100.0;
+        });
+
+        let artifacts = minecraft::library_artifacts(&version_json);
+        let libraries_total_bytes: u64 = artifacts.iter().map(|artifact| artifact.size).sum();
+        self.update_state(job_id, |state| {
+            state.stage = "libraries".to_string();
+            state.current = "libraries".to_string();
+            state.total = artifacts.len();
+            state.done = 0;
+            state.bytes_total = libraries_total_bytes;
+            state.bytes_done = 0;
+            state.percent = 0.0;
+        });
+        let natives_dir = self.natives_dir(SUPPORTED_VERSION);
+        for (index, artifact) in artifacts.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_string());
+            }
+            let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
+            self.update_state(job_id, |state| {
+                state.current = artifact.name.clone();
+            });
+            download::download_to_path(
+                &client,
+                &artifact.url,
+                &dest,
+                &artifact.sha1,
+                artifact.size,
+                &*cancel,
+                &|_| {},
+            )?;
+            if artifact.is_native {
+                download::extract_native_jar(&dest, &natives_dir)?;
+            }
+            self.update_state(job_id, |state| {
+                state.done = index + 1;
+                state.bytes_done = state.bytes_done.saturating_add(artifact.size);
+                state.percent = if state.total > 0 {
+                    (state.done as f64 / state.total as f64 * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
+            });
+        }
+
+        let (index_id, index_url, index_sha1, index_size) = minecraft::asset_index(&version_json)?;
+        self.update_state(job_id, |state| {
+            state.stage = "assets_index".to_string();
+            state.current = "asset index".to_string();
+            state.total = 1;
+            state.done = 0;
+            state.bytes_total = index_size;
+            state.bytes_done = 0;
+            state.percent = 0.0;
+        });
+        let index_dest = self
+            .asset_indexes_dir()
+            .join(format!("{index_id}.json"));
+        download::download_to_path(
+            &client,
+            &index_url,
+            &index_dest,
+            &index_sha1,
+            index_size,
+            &*cancel,
+            &|bytes| {
+                self.update_state(job_id, |state| {
+                    state.bytes_done = state.bytes_done.saturating_add(bytes);
+                });
+            },
+        )?;
+        let index_json: Value = serde_json::from_slice(
+            &fs::read(&index_dest)
+                .map_err(|error| format!("failed to read asset index: {error}"))?,
+        )
+        .map_err(|error| format!("failed to parse asset index: {error}"))?;
+        let objects = minecraft::asset_objects(&index_json);
+
+        self.update_state(job_id, |state| {
+            state.stage = "assets".to_string();
+            state.current = "assets".to_string();
+            state.total = objects.len();
+            state.done = 0;
+            state.bytes_total = objects.iter().map(|object| object.size).sum();
+            state.bytes_done = 0;
+            state.percent = 0.0;
+        });
+        self.download_assets(job_id, objects)?;
+
+        self.update_state(job_id, |state| {
+            state.stage = "verify".to_string();
+            state.current = "Verifying installed files".to_string();
+        });
+        self.verify_installed_files(SUPPORTED_VERSION)?;
+
+        self.update_state(job_id, |state| {
+            state.stage = "done".to_string();
+            state.current = "Installed".to_string();
+            state.percent = 100.0;
+            state.result = Some(format!("Minecraft {SUPPORTED_VERSION} Vanilla installed"));
+        });
+        let _ = instance_id;
+        Ok(())
+    }
+
+    fn download_assets(&self, job_id: &str, objects: Vec<minecraft::AssetObject>) -> Result<(), String> {
+        let queue = Arc::new(Mutex::new(VecDeque::from(objects)));
+        let bytes_done = Arc::new(AtomicU64::new(0));
+        let first_error = Arc::new(Mutex::new(None::<String>));
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let objects_dir = self.assets_objects_dir();
+        let total = queue.lock().expect("queue lock").len();
+        let workers = 8usize;
+
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let manager = self.clone();
+            let queue = Arc::clone(&queue);
+            let bytes_done = Arc::clone(&bytes_done);
+            let first_error = Arc::clone(&first_error);
+            let cancel = Arc::clone(&cancel);
+            let objects_dir = objects_dir.clone();
+            let job = job_id.to_string();
+            handles.push(thread::spawn(move || {
+                let client = build_agent(300);
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let object = {
+                        let mut guard = queue.lock().expect("queue lock");
+                        guard.pop_front()
+                    };
+                    let Some(object) = object else {
+                        break;
+                    };
+                    let prefix = &object.hash[..2.min(object.hash.len())];
+                    let dest = objects_dir.join(prefix).join(&object.hash);
+                    let url = minecraft::asset_url(&object.hash);
+                    let counter = Arc::clone(&bytes_done);
+                    let on_bytes = move |bytes: u64| {
+                        counter.fetch_add(bytes, Ordering::Relaxed);
+                    };
+                    let result = download::download_to_path(
+                        &client,
+                        &url,
+                        &dest,
+                        &object.hash,
+                        object.size,
+                        &*cancel,
+                        &on_bytes,
+                    );
+                    match result {
+                        Ok(skipped) => {
+                            if skipped {
+                                bytes_done.fetch_add(object.size, Ordering::Relaxed);
+                            }
+                        }
+                        Err(error) => {
+                            if error != "cancelled" {
+                                let mut guard = first_error.lock().expect("error lock");
+                                if guard.is_none() {
+                                    *guard = Some(error);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    manager.update_state(&job, |state| {
+                        state.done += 1;
+                        state.bytes_done = bytes_done.load(Ordering::Relaxed);
+                        state.percent = if total > 0 {
+                            (state.done as f64 / total as f64 * 100.0).min(100.0)
+                        } else {
+                            0.0
+                        };
+                        state.current = format!("assets {}/{}", state.done, total);
+                    });
+                }
+            }));
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+        if let Some(error) = first_error.lock().expect("error lock").clone() {
+            return Err(error);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        Ok(())
+    }
+
+    fn verify_installed_files(&self, version: &str) -> Result<(), String> {
+        let version_dir = self.versions_dir(version);
+        let version_json: Value = serde_json::from_slice(
+            &fs::read(version_dir.join(format!("{version}.json")))
+                .map_err(|_| format!("version json for {version} is missing"))?,
+        )
+        .map_err(|error| format!("failed to parse version json: {error}"))?;
+
+        let (client_sha1, _client_url, client_size) = minecraft::client_download(&version_json)?;
+        if !download::verify_file(
+            &version_dir.join("client.jar"),
+            &client_sha1,
+            client_size,
+        ) {
+            return Err("client.jar failed integrity check".to_string());
+        }
+
+        for artifact in minecraft::library_artifacts(&version_json) {
+            let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
+            if !download::verify_file(&dest, &artifact.sha1, artifact.size) {
+                return Err(format!("library failed integrity check: {}", artifact.path));
+            }
+        }
+
+        let (index_id, _index_url, index_sha1, index_size) = minecraft::asset_index(&version_json)?;
+        let index_dest = self.asset_indexes_dir().join(format!("{index_id}.json"));
+        if !download::verify_file(&index_dest, &index_sha1, index_size) {
+            return Err("asset index failed integrity check".to_string());
+        }
+        let index_json: Value = serde_json::from_slice(
+            &fs::read(&index_dest).map_err(|error| format!("failed to read asset index: {error}"))?,
+        )
+        .map_err(|error| format!("failed to parse asset index: {error}"))?;
+        for object in minecraft::asset_objects(&index_json) {
+            let prefix = &object.hash[..2.min(object.hash.len())];
+            let dest = self.assets_objects_dir().join(prefix).join(&object.hash);
+            if !dest.exists() {
+                return Err(format!("missing asset object {}", object.hash));
+            }
+        }
+        Ok(())
+    }
+
+    fn java_install_inner(&self, job_id: &str) -> Result<(), String> {
+        let java_dir = self.java_dir();
+        let target = java_dir.join("temurin-21-jre");
+        if let Some(java_exe) = find_java_exe(&target) {
+            self.update_state(job_id, |state| {
+                state.stage = "done".to_string();
+                state.current = "Java 21 already installed".to_string();
+                state.result = Some(java_exe.display().to_string());
+            });
+            return Ok(());
+        }
+
+        let client = build_agent(300);
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let zip_path = java_dir.join("temurin-21-jre.zip");
+
+        self.update_state(job_id, |state| {
+            state.stage = "download".to_string();
+            state.current = "Downloading Temurin JRE 21".to_string();
+            state.total = 1;
+            state.done = 0;
+            state.bytes_total = 0;
+            state.bytes_done = 0;
+            state.percent = -1.0;
+        });
+        download::download_to_path_no_hash(
+            &client,
+            JAVA_RUNTIME_URL,
+            &zip_path,
+            &*cancel,
+            &|bytes| {
+                self.update_state(job_id, |state| {
+                    state.bytes_done = state.bytes_done.saturating_add(bytes);
+                });
+            },
+        )?;
+
+        self.update_state(job_id, |state| {
+            state.stage = "extract".to_string();
+            state.current = "Extracting Java runtime".to_string();
+            state.percent = -1.0;
+        });
+        let temp = java_dir.join(format!(".extract-{}", Uuid::new_v4()));
+        download::extract_zip_safe(&zip_path, &temp)?;
+        let java_exe = find_java_exe(&temp)
+            .ok_or_else(|| "Java runtime archive does not contain bin/java.exe".to_string())?;
+        if target.exists() {
+            fs::remove_dir_all(&target)
+                .map_err(|error| format!("failed to replace {}: {error}", target.display()))?;
+        }
+        fs::rename(&temp, &target).map_err(|error| {
+            format!("failed to move {} -> {}: {error}", temp.display(), target.display())
+        })?;
+        let _ = fs::remove_file(&zip_path);
+
+        self.update_state(job_id, |state| {
+            state.stage = "done".to_string();
+            state.current = "Java 21 installed".to_string();
+            state.percent = 100.0;
+            state.result = Some(java_exe.display().to_string());
+        });
+        Ok(())
+    }
+
+    pub fn status(&self, job_id: &str) -> Option<InstallState> {
+        self.state(job_id)
+    }
+
+    pub fn status_for_instance(&self, instance_id: &str) -> Option<InstallState> {
+        let job_id = self
+            .inner
+            .instance_jobs
+            .lock()
+            .expect("instance jobs lock")
+            .get(instance_id)
+            .cloned()?;
+        self.state(&job_id)
+    }
+
+    pub fn cancel(&self, job_id: &str) -> bool {
+        if let Some(flag) = self.cancel_flag(job_id) {
+            flag.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn verify_instance(&self, instance_id: &str) -> Result<VerifyReport, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("verify is only available for Minecraft Original".to_string());
+        }
+        let version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+        let version_dir = self.versions_dir(&version);
+        let version_json_path = version_dir.join(format!("{version}.json"));
+        if !version_json_path.exists() {
+            return Err("Minecraft files are not installed".to_string());
+        }
+        let version_json: Value = serde_json::from_slice(
+            &fs::read(&version_json_path)
+                .map_err(|error| format!("failed to read version json: {error}"))?,
+        )
+        .map_err(|error| format!("failed to parse version json: {error}"))?;
+
+        let mut checked = 0usize;
+        let mut missing = 0usize;
+        let mut corrupt = 0usize;
+        let mut check = |path: &Path, sha1: &str, size: u64| {
+            checked += 1;
+            if !path.exists() {
+                missing += 1;
+            } else if !download::verify_file(path, sha1, size) {
+                corrupt += 1;
+            }
+        };
+
+        let (client_sha1, _url, client_size) = minecraft::client_download(&version_json)?;
+        check(&version_dir.join("client.jar"), &client_sha1, client_size);
+
+        for artifact in minecraft::library_artifacts(&version_json) {
+            let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
+            check(&dest, &artifact.sha1, artifact.size);
+        }
+
+        let (index_id, _url, index_sha1, index_size) = minecraft::asset_index(&version_json)?;
+        let index_dest = self.asset_indexes_dir().join(format!("{index_id}.json"));
+        check(&index_dest, &index_sha1, index_size);
+        let index_json: Value = serde_json::from_slice(
+            &fs::read(&index_dest).map_err(|error| format!("failed to read asset index: {error}"))?,
+        )
+        .map_err(|error| format!("failed to parse asset index: {error}"))?;
+        for object in minecraft::asset_objects(&index_json) {
+            checked += 1;
+            let prefix = &object.hash[..2.min(object.hash.len())];
+            let dest = self.assets_objects_dir().join(prefix).join(&object.hash);
+            if !dest.exists() {
+                missing += 1;
+            } else if download::sha1_file(&dest)
+                .map(|actual| !actual.eq_ignore_ascii_case(&object.hash))
+                .unwrap_or(true)
+            {
+                corrupt += 1;
+            }
+        }
+
+        Ok(VerifyReport {
+            version,
+            checked,
+            missing,
+            corrupt,
+            ok: missing == 0 && corrupt == 0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instances::CreateInstanceInput;
+
+    pub(super) fn original_input(loader: LoaderType, version: &str) -> CreateInstanceInput {
+        CreateInstanceInput {
+            name: "Test".to_string(),
+            game_type: GameType::MinecraftOriginal,
+            minecraft_version: Some(version.to_string()),
+            loader_type: Some(loader),
+            loader_version: match loader {
+                LoaderType::Vanilla => None,
+                _ => Some("21.1.238".to_string()),
+            },
+        }
+    }
+
+    pub(super) fn engine_input() -> CreateInstanceInput {
+        CreateInstanceInput {
+            name: "Engine".to_string(),
+            game_type: GameType::NextCraftEngine,
+            minecraft_version: None,
+            loader_type: None,
+            loader_version: None,
+        }
+    }
+
+    #[test]
+    fn safe_join_rejects_traversal() {
+        let base = Path::new("base");
+        assert!(safe_join(base, "com/example/lib.jar").is_ok());
+        assert!(safe_join(base, "../escape.jar").is_err());
+        assert!(safe_join(base, r"..\escape.jar").is_err());
+        assert!(safe_join(base, r"C:\Windows\x.jar").is_err());
+        assert!(safe_join(base, "/abs/x.jar").is_err());
+    }
+
+    #[test]
+    fn rejects_install_for_nextcraft_engine() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store.create(engine_input()).unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let result = manager.start_minecraft_install(&instance.id);
+        assert!(result.unwrap_err().contains("only available for Minecraft Original"));
+    }
+
+    #[test]
+    fn rejects_install_for_non_vanilla_loader() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::NeoForge, SUPPORTED_VERSION))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let result = manager.start_minecraft_install(&instance.id);
+        assert!(result.unwrap_err().contains("not part of Stage L4A"));
+    }
+
+    #[test]
+    fn rejects_install_for_unsupported_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::Vanilla, "1.20.1"))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let result = manager.start_minecraft_install(&instance.id);
+        assert!(result.unwrap_err().contains("supports only Minecraft 1.21.1"));
+    }
+
+    #[test]
+    fn verify_instance_fails_when_not_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::Vanilla, SUPPORTED_VERSION))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let result = manager.verify_instance(&instance.id);
+        assert!(result.unwrap_err().contains("not installed"));
+        assert!(manager.status_for_instance(&instance.id).is_none());
+    }
+}
+
+#[cfg(test)]
+mod smoke_tests {
+    use super::tests::*;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore]
+    fn real_vanilla_1_21_1_install_smoke() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::Vanilla, SUPPORTED_VERSION))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+
+        let java_dir = temp.path().join("shared").join("java");
+        let java = crate::java::detect_java(&java_dir, 21);
+        assert!(
+            java.iter().any(|item| item.compatible),
+            "expected at least one compatible Java 21, found: {java:?}"
+        );
+
+        let job = manager.start_minecraft_install(&instance.id).unwrap();
+        let started = Instant::now();
+        loop {
+            let state = manager.status(&job).expect("job state");
+            eprintln!(
+                "stage={} current={} {}/{} {:.1}%",
+                state.stage, state.current, state.done, state.total, state.percent
+            );
+            if state.status != JobStatus::Running {
+                assert_eq!(
+                    state.status,
+                    JobStatus::Done,
+                    "install failed: {:?}",
+                    state.error
+                );
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(2400) {
+                panic!("install timed out");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
+        let report = manager.verify_instance(&instance.id).unwrap();
+        assert!(
+            report.ok,
+            "verify failed: missing={} corrupt={} checked={}",
+            report.missing,
+            report.corrupt,
+            report.checked
+        );
+        let stored = store.get(&instance.id).unwrap();
+        assert_eq!(stored.status, InstanceStatus::Installed);
+    }
+}

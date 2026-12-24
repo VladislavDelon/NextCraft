@@ -41,3 +41,11 @@ pub fn ensure_data_root() -> Result<(PathBuf, bool, Vec<String>), String> {
 pub fn instances_dir() -> Result<PathBuf, String> {
     Ok(data_root()?.join("instances"))
 }
+
+pub fn shared_dir() -> Result<PathBuf, String> {
+    Ok(data_root()?.join("shared"))
+}
+
+pub fn java_dir() -> Result<PathBuf, String> {
+    Ok(shared_dir()?.join("java"))
+}

@@ -6,9 +6,12 @@ import type {
   DeleteInstanceInput,
   DuplicateInstanceInput,
   EnsureDataDirResult,
+  InstallState,
   Instance,
+  JavaInfo,
   RenameInstanceInput,
   UpdateInstanceSettingsInput,
+  VerifyReport,
 } from './types';
 
 export function getAppInfo(): Promise<AppInfo> {
@@ -49,4 +52,44 @@ export function deleteInstance(input: DeleteInstanceInput): Promise<void> {
 
 export function updateInstanceSettings(input: UpdateInstanceSettingsInput): Promise<Instance> {
   return invoke<Instance>('update_instance_settings', { input });
+}
+
+export function detectJava(mcVersion: string): Promise<JavaInfo[]> {
+  return invoke<JavaInfo[]>('detect_java', { mcVersion });
+}
+
+export function validateJavaPath(path: string, mcVersion: string): Promise<JavaInfo> {
+  return invoke<JavaInfo>('validate_java_path', { path, mcVersion });
+}
+
+export function minecraftVersions(): Promise<string[]> {
+  return invoke<string[]>('minecraft_versions');
+}
+
+export function minecraftVersionInfo(version: string): Promise<{ id: string; java_major: number; asset_index: string }> {
+  return invoke('minecraft_version_info', { version });
+}
+
+export function startMinecraftInstall(instanceId: string): Promise<string> {
+  return invoke<string>('start_minecraft_install', { instanceId });
+}
+
+export function installStatus(jobId: string): Promise<InstallState | null> {
+  return invoke<InstallState | null>('install_status', { jobId });
+}
+
+export function installStatusForInstance(instanceId: string): Promise<InstallState | null> {
+  return invoke<InstallState | null>('install_status_for_instance', { instanceId });
+}
+
+export function cancelInstall(jobId: string): Promise<boolean> {
+  return invoke<boolean>('cancel_install', { jobId });
+}
+
+export function verifyInstance(instanceId: string): Promise<VerifyReport> {
+  return invoke<VerifyReport>('verify_instance', { instanceId });
+}
+
+export function startJavaInstall(): Promise<string> {
+  return invoke<string>('start_java_install');
 }

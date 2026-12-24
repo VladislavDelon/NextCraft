@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import EmptyState from '../components/EmptyState';
+import InstallPanel from '../components/InstallPanel';
 import { updateInstanceSettings } from '../api';
 import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
@@ -8,8 +9,7 @@ interface Props {
   onBack: () => void;
 }
 
-const TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
-type Tab = (typeof TABS)[number];
+const BASE_TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
 
 const GAME_LABELS: Record<GameType, string> = {
   minecraft_original: 'Minecraft Original',
@@ -38,7 +38,7 @@ function subtitle(instance: Instance): string {
 }
 
 export default function ManageInstancePage({ instance, onBack }: Props) {
-  const [tab, setTab] = useState<Tab>('Моды');
+  const [tab, setTab] = useState<string>('Моды');
   const [current, setCurrent] = useState<Instance | null>(instance);
   const [javaPath, setJavaPath] = useState('');
   const [memoryMb, setMemoryMb] = useState('4096');
@@ -68,6 +68,9 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
   }
 
   const isOriginal = current.game_type === 'minecraft_original';
+  const tabs = isOriginal
+    ? [...BASE_TABS.slice(0, 4), 'Установка', ...BASE_TABS.slice(4)]
+    : [...BASE_TABS];
   const memoryValue = Number(memoryMb);
   const memoryValid = Number.isInteger(memoryValue) && memoryValue >= 512 && memoryValue <= 65536;
 
@@ -115,7 +118,7 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
       </header>
 
       <div className="tabs" role="tablist">
-        {TABS.map((item) => (
+        {tabs.map((item) => (
           <button
             key={item}
             type="button"
@@ -148,6 +151,9 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
         )}
         {tab === 'Логи' && (
           <EmptyState title="Логи" description={`Логи сборки: ${current.game_directory}/logs.`} />
+        )}
+        {tab === 'Установка' && isOriginal && (
+          <InstallPanel instance={current} onInstanceUpdated={setCurrent} />
         )}
         {tab === 'Настройки' && (
           <div className="settings-list">
