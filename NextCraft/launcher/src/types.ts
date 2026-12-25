@@ -88,6 +88,21 @@ export interface EnsureDataDirResult {
   createdDirs: string[];
 }
 
+export interface LegacyDataInfo {
+  path: string;
+  exists: boolean;
+  migrated: boolean;
+  files: number;
+  bytes: number;
+}
+
+export interface MigrationReport {
+  migratedFiles: number;
+  skippedExisting: number;
+  conflicts: number;
+  backupPath: string;
+}
+
 export interface JavaInfo {
   path: string;
   version: string;

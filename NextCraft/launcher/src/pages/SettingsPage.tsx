@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import SectionCard from '../components/SectionCard';
-import { ensureDataDir } from '../api';
-import type { DataDirInfo } from '../types';
+import { ensureDataDir, legacyDataInfo, migrateLegacyData } from '../api';
+import type { DataDirInfo, LegacyDataInfo, MigrationReport } from '../types';
 
 interface Props {
   dataDir: DataDirInfo | null;
@@ -12,6 +12,15 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
   const [ensuring, setEnsuring] = useState(false);
   const [message, setMessage] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
+  const [legacy, setLegacy] = useState<LegacyDataInfo | null>(null);
+  const [migrating, setMigrating] = useState(false);
+  const [migrationResult, setMigrationResult] = useState<MigrationReport | null>(null);
+
+  useEffect(() => {
+    legacyDataInfo()
+      .then(setLegacy)
+      .catch(() => setLegacy(null));
+  }, []);
 
   const handleEnsure = async () => {
     setEnsuring(true);
@@ -29,6 +38,22 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
       setError(String(err));
     } finally {
       setEnsuring(false);
+    }
+  };
+
+  const handleMigrate = async () => {
+    setMigrating(true);
+    setError(undefined);
+    setMigrationResult(null);
+    try {
+      const report = await migrateLegacyData();
+      setMigrationResult(report);
+      setLegacy(await legacyDataInfo().catch(() => null));
+      onDataDirChanged();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setMigrating(false);
     }
   };
 
@@ -99,7 +124,7 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
 
       <SectionCard
         title="Папки"
-        description="Runtime data directory: %APPDATA%/NextCraft. Игровые сборки здесь не создаются автоматически."
+        description="Portable data directory: папка data рядом с исполняемым файлом лаунчера. Все игровые данные (Java, версии, библиотеки, assets, моды, миры, логи) хранятся внутри неё — лаунчер можно переносить на другой диск или компьютер."
       >
         <div className="settings-list">
           <div className="settings-row">
@@ -121,6 +146,47 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
         </div>
       </SectionCard>
 
+      <SectionCard
+        title="Миграция данных"
+        description="Ранние версии хранели данные в %APPDATA%/NextCraft. Перенос скопирует файлы в папку data, проверит целостность и сохранит старую папку как резервную копию — исходные файлы не удаляются."
+      >
+        <div className="settings-list">
+          <div className="settings-row">
+            <span>Старые данные</span>
+            <span className="mono">
+              {legacy === null
+                ? '…'
+                : legacy.exists
+                  ? `${legacy.path} — ${legacy.files} файлов, ${(legacy.bytes / 1024 / 1024).toFixed(1)} МБ`
+                  : legacy.migrated
+                    ? 'уже перенесены'
+                    : 'не найдены'}
+            </span>
+          </div>
+          {legacy?.exists && (
+            <div className="settings-row">
+              <span />
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={handleMigrate}
+                disabled={migrating}
+              >
+                {migrating ? 'Перенос…' : 'Перенести в папку лаунчера'}
+              </button>
+            </div>
+          )}
+          {migrationResult && (
+            <p className="notice notice--ok">
+              Перенесено файлов: {migrationResult.migratedFiles}
+              {migrationResult.skippedExisting > 0 && `, пропущено существующих: ${migrationResult.skippedExisting}`}
+              {migrationResult.conflicts > 0 && `, конфликтов (сохранены новые данные): ${migrationResult.conflicts}`}
+              {' '}. Резервная копия: {migrationResult.backupPath}
+            </p>
+          )}
+        </div>
+      </SectionCard>
+
       <SectionCard title="Резервные копии" description="Резервные копии сборок перед опасными изменениями.">
         <div className="settings-list">
           <label className="settings-row">
@@ -129,7 +195,7 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
           </label>
           <div className="settings-row">
             <span>Каталог</span>
-            <span className="mono muted">%APPDATA%/NextCraft/backups</span>
+            <span className="mono muted">data/backups</span>
           </div>
         </div>
       </SectionCard>

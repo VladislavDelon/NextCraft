@@ -175,6 +175,37 @@ fn artifact_from_opt(value: Option<&Value>, name: &str, is_native: bool) -> Opti
     artifact_from(value?, name, is_native)
 }
 
+/// Builds a LibraryArtifact from a flat Fabric-style library entry
+/// (`group:artifact:version` + top-level url/sha1/size). The repository
+/// path follows the standard Maven layout; `url` is the repository base
+/// the official installer used (kept for completeness, downloads of loader
+/// libraries are performed by the official installer itself).
+fn fabric_style_artifact(library: &Value, name: &str) -> Option<LibraryArtifact> {
+    let parts: Vec<&str> = name.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let (group, artifact_id, version) = (parts[0], parts[1], parts[2]);
+    if group.is_empty() || artifact_id.is_empty() || version.is_empty() {
+        return None;
+    }
+    let group_path = group.replace('.', "/");
+    let path = format!(
+        "{group_path}/{artifact_id}/{version}/{artifact_id}-{version}.jar"
+    );
+    let url = as_str(library.get("url"))?;
+    let sha1 = as_str(library.get("sha1"))?;
+    let size = as_u64(library.get("size"))?;
+    Some(LibraryArtifact {
+        name: name.to_string(),
+        path,
+        url,
+        sha1,
+        size,
+        is_native: false,
+    })
+}
+
 fn is_windows_x64_native_classifier(classifier: &str) -> bool {
     matches!(
         classifier,
@@ -197,6 +228,11 @@ pub fn library_artifacts(version: &Value) -> Vec<LibraryArtifact> {
             .unwrap_or("unknown")
             .to_string();
         let Some(downloads) = library.get("downloads") else {
+            // Fabric-style flat entries: {name, url, sha1, size, ...} with
+            // the artifact path derived from the Maven coordinates.
+            if let Some(artifact) = fabric_style_artifact(library, &name) {
+                artifacts.push(artifact);
+            }
             continue;
         };
         if let Some(artifact) = artifact_from_opt(downloads.get("artifact"), &name, false) {

@@ -51,6 +51,8 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
   const mcVersion = instance.minecraft_version ?? '';
   const isVanilla = instance.loader_type === 'vanilla';
   const isNeoforge = instance.loader_type === 'neoforge';
+  const isFabric = instance.loader_type === 'fabric';
+  const isLoader = isNeoforge || isFabric;
   const loaderVersion = instance.loader_version ?? '';
   const requiredJava = mcVersion === '1.21.1' ? 21 : null;
 
@@ -144,7 +146,11 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
 
   const handleInstall = () => {
     setMcError(null);
-    const start = isNeoforge ? api.startNeoforgeInstall(instance.id) : api.startMinecraftInstall(instance.id);
+    const start = isNeoforge
+      ? api.startNeoforgeInstall(instance.id)
+      : isFabric
+        ? api.startFabricInstall(instance.id)
+        : api.startMinecraftInstall(instance.id);
     start
       .then((jobId) => api.installStatus(jobId))
       .then((state) => {
@@ -204,21 +210,23 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
     <div className="settings-list">
       <section className="install-section">
         <h3>
-          Установка {isNeoforge ? `NeoForge ${loaderVersion}` : 'Minecraft'} {mcVersion}
+          Установка {isLoader ? `${isNeoforge ? 'NeoForge' : 'Fabric'} ${loaderVersion}` : 'Minecraft'} {mcVersion}
         </h3>
         <p className="muted">
           {isNeoforge
-            ? `NeoForge ${loaderVersion} для Minecraft ${mcVersion}. Сначала устанавливается Vanilla-база, затем официальный NeoForge installer загружает библиотеки в shared/libraries и создаёт профиль neoforge-${loaderVersion}.`
-            : `Vanilla ${mcVersion}. Файлы загружаются из официальных источников Mojang в общие каталоги shared/versions, shared/libraries и shared/assets.`}
+            ? `NeoForge ${loaderVersion} для Minecraft ${mcVersion}. Сначала устанавливается Vanilla-база, затем официальный NeoForge installer загружает библиотеки в libraries и создаёт профиль neoforge-${loaderVersion}.`
+            : isFabric
+              ? `Fabric Loader ${loaderVersion} для Minecraft ${mcVersion}. Сначала устанавливается Vanilla-база, затем официальный Fabric installer создаёт профиль fabric-loader-${mcVersion}-${loaderVersion}.`
+              : `Vanilla ${mcVersion}. Файлы загружаются из официальных источников Mojang в каталоги versions, libraries и assets папки data.`}
         </p>
 
         {installed ? (
           <div className="notice notice--ok">
-            {isNeoforge
-              ? `NeoForge ${loaderVersion} для Minecraft ${mcVersion} установлена и проверена.`
+            {isLoader
+              ? `${isNeoforge ? 'NeoForge' : 'Fabric'} ${loaderVersion} для Minecraft ${mcVersion} установлена и проверена.`
               : `Minecraft ${mcVersion} Vanilla установлена и проверена.`}
           </div>
-        ) : isVanilla || isNeoforge ? (
+        ) : isVanilla || isLoader ? (
           <div className="install-actions">
             <button
               type="button"
@@ -230,7 +238,9 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
                 ? 'Установка…'
                 : isNeoforge
                   ? `Установить NeoForge ${loaderVersion}`
-                  : 'Установить Minecraft'}
+                  : isFabric
+                    ? `Установить Fabric ${loaderVersion}`
+                    : 'Установить Minecraft'}
             </button>
             {mcJob && mcJob.status !== 'running' && mcJob.status !== 'done' && (
               <span className="muted">
@@ -283,7 +293,7 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
         <h3>Java Runtime</h3>
         <p className="muted">
           Для Minecraft {mcVersion} требуется Java {requiredJava ?? 'подходящей версии'}.
-          Системная Java и PATH не изменяются; собственный runtime хранится в shared/java.
+          Системная Java и PATH не изменяются; собственный runtime хранится в data/java.
         </p>
         {javaError && <p className="notice notice--error">{javaError}</p>}
         {javaList.length === 0 && !javaError && <p className="muted">Поиск Java…</p>}

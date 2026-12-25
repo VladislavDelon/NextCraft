@@ -216,10 +216,11 @@ fn build_placeholders(
     Ok(vars)
 }
 
-/// Version-profile directory name under `shared/versions`. For Vanilla this
-/// is the Minecraft version; for NeoForge it is `neoforge-<loader_version>`
-/// as produced by the official installer. The value is embedded in
-/// filesystem paths, so it is restricted to a safe character set.
+/// Version-profile directory name under `mc_root/versions`. For Vanilla this
+/// is the Minecraft version; for NeoForge it is `neoforge-<loader_version>`,
+/// for Fabric `fabric-loader-<mc>-<loader_version>` — the names produced by
+/// the official installers. The value is embedded in filesystem paths, so it
+/// is restricted to a safe character set.
 fn profile_id_for(instance: &Instance) -> Result<String, String> {
     let safe = |value: &str| {
         !value.is_empty()
@@ -248,7 +249,21 @@ fn profile_id_for(instance: &Instance) -> Result<String, String> {
             }
             Ok(format!("neoforge-{loader}"))
         }
-        _ => Err("only Vanilla and NeoForge loaders are supported by the launch engine".to_string()),
+        Some(LoaderType::Fabric) => {
+            let loader = instance
+                .loader_version
+                .clone()
+                .ok_or_else(|| "instance has no loader_version".to_string())?;
+            if !safe(&loader) {
+                return Err(format!("invalid loader_version: {loader:?}"));
+            }
+            let mc = instance
+                .minecraft_version
+                .clone()
+                .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+            Ok(crate::fabric::profile_id(&loader, &mc))
+        }
+        _ => Err("only Vanilla, NeoForge and Fabric loaders are supported by the launch engine".to_string()),
     }
 }
 
@@ -276,13 +291,17 @@ pub fn build_launch_plan(
         return Err(format!("launch supports only Minecraft {SUPPORTED_VERSION}"));
     }
     let profile_id = profile_id_for(instance)?;
+    // NeoForge launches through its own profile jar (patched client copy)
+    // placed last on the classpath. Fabric has no profile jar — the official
+    // installer only adds the loader libraries, so the vanilla client.jar
+    // stays on the classpath like in a Vanilla launch.
     let is_neoforge = instance.loader_type == Some(LoaderType::NeoForge);
 
-    let shared = data_root.join("shared");
-    let libraries_dir = shared.join("libraries");
-    let assets_dir = shared.join("assets");
-    let version_dir = shared.join("versions").join(&profile_id);
-    let natives_dir = shared.join("natives").join(&mc_version);
+    // The data root doubles as the Mojang-layout game directory.
+    let libraries_dir = data_root.join("libraries");
+    let assets_dir = data_root.join("assets");
+    let version_dir = data_root.join("versions").join(&profile_id);
+    let natives_dir = data_root.join("natives").join(&mc_version);
     let game_dir = data_root
         .join("instances")
         .join(&instance.id)
@@ -295,8 +314,9 @@ pub fn build_launch_plan(
         .ok_or_else(|| "version json has no mainClass".to_string())?
         .to_string();
 
-    // Classpath. Vanilla: client.jar + every non-native library artifact
-    // allowed on Windows x64. NeoForge (per NeoForge's own production
+    // Classpath. Vanilla and Fabric: client.jar + every non-native library
+    // artifact allowed on Windows x64 (Fabric's merged set additionally
+    // contains the loader libraries). NeoForge (per its production
     // launcher): merged library artifacts first, then the profile jar
     // `versions/<profile>/<profile>.jar` — a copy of the vanilla client.jar
     // produced at install time — as the last classpath entry. Native
@@ -304,7 +324,14 @@ pub fn build_launch_plan(
     // classpath.
     let mut classpath_entries = Vec::new();
     if !is_neoforge {
-        classpath_entries.push(version_dir.join("client.jar"));
+        // Vanilla client.jar lives under versions/<mc>/; Fabric reuses it
+        // (its profile dir contains only the version JSON).
+        classpath_entries.push(
+            data_root
+                .join("versions")
+                .join(&mc_version)
+                .join("client.jar"),
+        );
     }
     for artifact in minecraft::library_artifacts(version) {
         if artifact.is_native {
@@ -459,16 +486,16 @@ impl LaunchManager {
         }
     }
 
-    fn shared_dir(&self) -> PathBuf {
-        self.inner.data_root.join("shared")
+    fn mc_root(&self) -> PathBuf {
+        self.inner.data_root.clone()
     }
 
     fn libraries_dir(&self) -> PathBuf {
-        self.shared_dir().join("libraries")
+        self.mc_root().join("libraries")
     }
 
     fn java_dir(&self) -> PathBuf {
-        self.shared_dir().join("java")
+        self.mc_root().join("java")
     }
 
     fn instances_dir(&self) -> PathBuf {
@@ -533,7 +560,7 @@ impl LaunchManager {
     }
 
     fn natives_dir(&self, version: &str) -> PathBuf {
-        self.shared_dir().join("natives").join(version)
+        self.mc_root().join("natives").join(version)
     }
 
     fn slot(&self, instance_id: &str) -> Option<Arc<Mutex<ProcSlot>>> {
@@ -547,7 +574,7 @@ impl LaunchManager {
 
     /// Extracts native libraries into the shared natives dir keyed by the
     /// Minecraft version (NeoForge reuses the Vanilla natives). Extraction is
-    /// idempotent; files are only written inside shared/natives.
+    /// idempotent; files are only written inside data/natives.
     fn ensure_natives(&self, version_json: &Value, natives_key: &str) -> Result<(), String> {
         let natives_dir = self.natives_dir(natives_key);
         let has_dll = natives_dir.exists()
@@ -611,13 +638,13 @@ impl LaunchManager {
     }
 
     /// Loads the launch profile for an instance: the version JSON under
-    /// `shared/versions/<profile>/<profile>.json` with the `inheritsFrom`
+    /// `mc_root/versions/<profile>/<profile>.json` with the `inheritsFrom`
     /// chain resolved into a single merged document. Returns the profile id
     /// (`1.21.1` for Vanilla, `neoforge-<version>` for NeoForge) and the
     /// merged JSON.
     fn load_profile(&self, instance: &Instance) -> Result<(String, Value), String> {
         let profile_id = profile_id_for(instance)?;
-        let versions_dir = self.shared_dir().join("versions");
+        let versions_dir = self.mc_root().join("versions");
         let json = minecraft::resolve_version(&versions_dir, &profile_id).map_err(|error| {
             if error.contains("is not installed") {
                 format!("{error}; install it first")
@@ -639,7 +666,7 @@ impl LaunchManager {
         profile_id: &str,
         version_json: &Value,
     ) -> Result<(), String> {
-        let vanilla_dir = self.shared_dir().join("versions").join(mc_version);
+        let vanilla_dir = self.mc_root().join("versions").join(mc_version);
         let (client_sha1, _url, client_size) = minecraft::client_download(version_json)?;
         if !download::verify_file(&vanilla_dir.join("client.jar"), &client_sha1, client_size) {
             return Err("client.jar failed integrity check; reinstall Minecraft".to_string());
@@ -654,11 +681,12 @@ impl LaunchManager {
             }
         }
         if instance.loader_type == Some(LoaderType::NeoForge) {
-            // The profile jar is a byte-identical copy of the vanilla
-            // client.jar produced by the installer; verify it against the
-            // same checksum.
+            // The NeoForge profile jar is a byte-identical copy of the
+            // vanilla client.jar produced by the installer; verify it
+            // against the same checksum. Fabric has no profile jar — the
+            // vanilla client.jar verified above is used directly.
             let game_jar = self
-                .shared_dir()
+                .mc_root()
                 .join("versions")
                 .join(profile_id)
                 .join(format!("{profile_id}.jar"));
@@ -668,7 +696,7 @@ impl LaunchManager {
         }
         let (index_id, _url, index_sha1, index_size) = minecraft::asset_index(version_json)?;
         let index_dest = self
-            .shared_dir()
+            .mc_root()
             .join("assets")
             .join("indexes")
             .join(format!("{index_id}.json"));
@@ -679,7 +707,7 @@ impl LaunchManager {
             &fs::read(&index_dest).map_err(|error| format!("failed to read asset index: {error}"))?,
         )
         .map_err(|error| format!("failed to parse asset index: {error}"))?;
-        let objects_dir = self.shared_dir().join("assets").join("objects");
+        let objects_dir = self.mc_root().join("assets").join("objects");
         for object in minecraft::asset_objects(&index_json) {
             let prefix = &object.hash[..2.min(object.hash.len())];
             if !objects_dir.join(prefix).join(&object.hash).exists() {
@@ -705,10 +733,11 @@ impl LaunchManager {
         if instance.status != InstanceStatus::Installed {
             return Err("Minecraft is not installed for this instance".to_string());
         }
-        if instance.loader_type != Some(LoaderType::Vanilla)
-            && instance.loader_type != Some(LoaderType::NeoForge)
-        {
-            return Err("only Vanilla and NeoForge loaders are supported by the launch engine".to_string());
+        if !matches!(
+            instance.loader_type,
+            Some(LoaderType::Vanilla) | Some(LoaderType::NeoForge) | Some(LoaderType::Fabric)
+        ) {
+            return Err("only Vanilla, NeoForge and Fabric loaders are supported by the launch engine".to_string());
         }
         let mc_version = instance
             .minecraft_version
@@ -1314,7 +1343,7 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("NextCraft Engine"));
 
-        // NeoForge is supported since Stage L5; Fabric remains rejected.
+        // NeoForge and Fabric are supported since Stage L5/L6.
         let neoforge = store
             .create(CreateInstanceInput {
                 name: "Neo".to_string(),
@@ -1343,7 +1372,7 @@ mod tests {
                 loader_version: Some("0.16.0".to_string()),
             })
             .unwrap();
-        let err = build_launch_plan(
+        build_launch_plan(
             &data_root,
             &fabric,
             &version_json(),
@@ -1351,8 +1380,7 @@ mod tests {
             4096,
             &session(),
         )
-        .unwrap_err();
-        assert!(err.contains("Vanilla and NeoForge"));
+        .unwrap();
     }
 
     #[test]
@@ -1754,7 +1782,7 @@ mod tests {
     }
 
     #[test]
-    fn fabric_loader_is_rejected() {
+    fn fabric_plan_uses_loader_profile_and_game_jar_last() {
         let temp = tempfile::tempdir().unwrap();
         let data_root = temp.path().to_path_buf();
         let store = InstanceStore::new(data_root.join("instances"));
@@ -1764,19 +1792,51 @@ mod tests {
                 game_type: GameType::MinecraftOriginal,
                 minecraft_version: Some(SUPPORTED_VERSION.to_string()),
                 loader_type: Some(LoaderType::Fabric),
-                loader_version: Some("0.16.0".to_string()),
+                loader_version: Some("0.16.9".to_string()),
             })
             .unwrap();
-        let err = build_launch_plan(
+        let merged = minecraft::merge_versions(
+            &version_json(),
+            &json!({
+                "id": "fabric-loader-0.16.9-1.21.1",
+                "inheritsFrom": "1.21.1",
+                "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
+                "arguments": {
+                    "jvm": ["-DFabricMcEmu= net.minecraft.client.main.Main "],
+                    "game": []
+                },
+                "libraries": [
+                    {
+                        "name": "net.fabricmc:fabric-loader:0.16.9",
+                        "url": "https://maven.fabricmc.net/",
+                        "sha1": "fabsha",
+                        "size": 10
+                    }
+                ]
+            }),
+        );
+        let plan = build_launch_plan(
             &data_root,
             &instance,
-            &version_json(),
+            &merged,
             Path::new("java"),
             4096,
             &session(),
         )
-        .unwrap_err();
-        assert!(err.contains("Vanilla and NeoForge"));
+        .unwrap();
+        let joined = plan.args.join("\n");
+        assert!(plan.args.contains(&"net.fabricmc.loader.impl.launch.knot.KnotClient".to_string()));
+        assert!(joined.contains("--username\nTestPlayer"), "parent game args must be kept");
+        assert!(joined.contains("-DFabricMcEmu="), "fabric jvm args must be kept");
+        assert!(!joined.contains("${"), "unresolved placeholder: {joined}");
+        let cp_index = plan.args.iter().position(|a| a == "-cp").unwrap();
+        let classpath = &plan.args[cp_index + 1];
+        let entries: Vec<&str> = classpath.split(';').collect();
+        // Fabric: vanilla client.jar + merged libraries (incl. flat-style
+        // fabric entries resolved to Maven paths); no profile jar.
+        assert!(entries.first().unwrap().ends_with("versions/1.21.1/client.jar") || entries.first().unwrap().contains("client.jar"));
+        assert!(entries.iter().any(|e| e.contains("fabric-loader/0.16.9/fabric-loader-0.16.9.jar")));
+        assert!(!entries.iter().any(|e| e.contains("fabric-loader-0.16.9-1.21.1.jar")));
     }
 
     #[test]

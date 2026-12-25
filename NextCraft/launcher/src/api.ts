@@ -14,6 +14,8 @@ import type {
   Instance,
   JavaInfo,
   LaunchInfo,
+  LegacyDataInfo,
+  MigrationReport,
   RenameInstanceInput,
   UpdateInstanceSettingsInput,
   VerifyReport,
@@ -85,6 +87,22 @@ export function neoforgeVersions(): Promise<string[]> {
 
 export function startNeoforgeInstall(instanceId: string): Promise<string> {
   return invoke<string>('start_neoforge_install', { instanceId });
+}
+
+export function fabricLoaderVersions(): Promise<string[]> {
+  return invoke<string[]>('fabric_loader_versions');
+}
+
+export function startFabricInstall(instanceId: string): Promise<string> {
+  return invoke<string>('start_fabric_install', { instanceId });
+}
+
+export function legacyDataInfo(): Promise<LegacyDataInfo> {
+  return invoke<LegacyDataInfo>('legacy_data_info');
+}
+
+export function migrateLegacyData(): Promise<MigrationReport> {
+  return invoke<MigrationReport>('migrate_legacy_data');
 }
 
 export function installStatus(jobId: string): Promise<InstallState | null> {

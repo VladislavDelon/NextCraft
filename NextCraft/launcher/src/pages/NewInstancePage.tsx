@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createInstance, neoforgeVersions } from '../api';
+import { createInstance, fabricLoaderVersions, neoforgeVersions } from '../api';
 import type { CreateInstanceInput, GameType, LoaderType } from '../types';
 
 interface Props {
@@ -32,30 +32,36 @@ export default function NewInstancePage({ onBack }: Props) {
   const [minecraftVersion, setMinecraftVersion] = useState('1.21.1');
   const [loaderType, setLoaderType] = useState<LoaderType>('neoforge');
   const [loaderVersion, setLoaderVersion] = useState('21.1.268');
-  const [nfVersions, setNfVersions] = useState<string[]>([]);
+  const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loaderVersionsSupported =
+    minecraftVersion === '1.21.1' && (loaderType === 'neoforge' || loaderType === 'fabric');
+
   useEffect(() => {
-    if (loaderType !== 'neoforge' || minecraftVersion !== '1.21.1') {
-      setNfVersions([]);
+    if (!loaderVersionsSupported) {
+      setLoaderVersions([]);
       return;
     }
     let alive = true;
-    neoforgeVersions()
+    const fetchVersions =
+      loaderType === 'neoforge' ? neoforgeVersions : fabricLoaderVersions;
+    fetchVersions()
       .then((versions) => {
         if (!alive) return;
-        setNfVersions(versions);
+        setLoaderVersions(versions);
         setLoaderVersion((prev) =>
           versions.includes(prev) ? prev : versions[0] ?? prev,
         );
       })
       .catch(() => {
-        if (alive) setNfVersions([]);
+        if (alive) setLoaderVersions([]);
       });
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaderType, minecraftVersion]);
 
   const isOriginal = gameType === 'minecraft_original';
@@ -197,14 +203,14 @@ export default function NewInstancePage({ onBack }: Props) {
             </div>
             <div className="field">
               <label htmlFor="loader-version">Версия загрузчика</label>
-              {loaderType === 'neoforge' && minecraftVersion === '1.21.1' && nfVersions.length > 0 ? (
+              {loaderVersionsSupported && loaderVersions.length > 0 ? (
                 <select
                   id="loader-version"
                   className="select"
                   value={loaderVersion}
                   onChange={(event) => setLoaderVersion(event.target.value)}
                 >
-                  {nfVersions.map((version) => (
+                  {loaderVersions.map((version) => (
                     <option key={version} value={version}>
                       {version}
                     </option>
@@ -220,8 +226,10 @@ export default function NewInstancePage({ onBack }: Props) {
                   disabled={loaderType === 'vanilla'}
                 />
               )}
-              {loaderType === 'neoforge' && minecraftVersion === '1.21.1' && nfVersions.length === 0 && (
-                <p className="field__hint">Список версий NeoForge недоступен — укажите версию вручную (формат 21.1.x).</p>
+              {loaderVersionsSupported && loaderVersions.length === 0 && (
+                <p className="field__hint">
+                  Список версий {loaderType === 'neoforge' ? 'NeoForge' : 'Fabric'} недоступен — укажите версию вручную.
+                </p>
               )}
             </div>
           </>

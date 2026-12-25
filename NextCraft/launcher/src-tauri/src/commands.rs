@@ -79,6 +79,23 @@ pub fn ensure_data_dir() -> Result<EnsureDataDirResult, String> {
     Ok(result)
 }
 
+#[tauri::command]
+pub fn legacy_data_info() -> Result<paths::LegacyDataInfo, String> {
+    let info = paths::legacy_data_info()?;
+    info!("legacy_data_info -> exists={} files={}", info.exists, info.files);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn migrate_legacy_data() -> Result<paths::MigrationReport, String> {
+    let report = paths::migrate_legacy_data()?;
+    info!(
+        "migrate_legacy_data -> files={} backup={}",
+        report.migrated_files, report.backup_path
+    );
+    Ok(report)
+}
+
 fn instance_store() -> Result<InstanceStore, String> {
     Ok(InstanceStore::new(paths::instances_dir()?))
 }
@@ -237,6 +254,24 @@ pub fn start_neoforge_install(
 ) -> Result<String, String> {
     let job_id = manager.start_neoforge_install(&instance_id)?;
     info!("start_neoforge_install -> job {job_id} for {instance_id}");
+    Ok(job_id)
+}
+
+#[tauri::command]
+pub fn fabric_loader_versions() -> Result<Vec<String>, String> {
+    let client = http_agent();
+    let versions = crate::fabric::list_loader_versions(&client)?;
+    info!("fabric_loader_versions -> {} releases", versions.len());
+    Ok(versions)
+}
+
+#[tauri::command]
+pub fn start_fabric_install(
+    instance_id: String,
+    manager: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let job_id = manager.start_fabric_install(&instance_id)?;
+    info!("start_fabric_install -> job {job_id} for {instance_id}");
     Ok(job_id)
 }
 

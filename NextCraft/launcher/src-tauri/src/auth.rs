@@ -13,7 +13,7 @@ use crate::download::USER_AGENT;
 /// (Azure AD) "Mobile and desktop applications" public client so that auth
 /// attempts are attributed to NextCraft, not to a third-party launcher.
 /// Resolution order: NEXTCRAFT_MS_CLIENT_ID env var, then
-/// `%APPDATA%/NextCraft/config.json` -> `microsoft_client_id`.
+/// `<launcher>/data/config.json` -> `microsoft_client_id`.
 /// Returns a clear configuration error when nothing valid is set.
 pub fn resolve_client_id() -> Result<String, String> {
     let raw = std::env::var("NEXTCRAFT_MS_CLIENT_ID")
@@ -36,7 +36,7 @@ pub fn resolve_client_id() -> Result<String, String> {
         return Err(
             "Microsoft client ID is not configured. Register a public Entra ID \
              'Mobile and desktop applications' client and set NEXTCRAFT_MS_CLIENT_ID \
-             or microsoft_client_id in %APPDATA%/NextCraft/config.json (see launcher/.env.example)"
+             or microsoft_client_id in <launcher>/data/config.json (see launcher/.env.example)"
                 .to_string(),
         );
     };

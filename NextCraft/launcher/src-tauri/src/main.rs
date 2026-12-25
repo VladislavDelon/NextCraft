@@ -3,6 +3,7 @@
 mod auth;
 mod commands;
 mod download;
+mod fabric;
 mod installer;
 mod instances;
 mod java;
@@ -12,14 +13,36 @@ mod neoforge;
 mod paths;
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::from_default_env()
-                .add_directive(tracing::Level::INFO.into()),
-        )
-        .init();
-
     let data_root = paths::data_root().expect("failed to resolve data root");
+
+    // Launcher log inside the portable data dir; stderr stays as a
+    // secondary sink for dev runs.
+    let _ = std::fs::create_dir_all(data_root.join("logs"));
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_root.join("logs").join("launcher.log"))
+        .ok();
+
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::from_default_env()
+        .add_directive(tracing::Level::INFO.into());
+    let registry = tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer());
+    if let Some(file) = log_file {
+        registry
+            .with(tracing_subscriber::fmt::layer().with_writer(move || -> Box<dyn std::io::Write + Send> {
+                match file.try_clone() {
+                    Ok(clone) => Box::new(clone),
+                    Err(_) => Box::new(std::io::sink()),
+                }
+            }))
+            .init();
+    } else {
+        registry.init();
+    }
     let auth_manager =
         auth::AuthManager::with_keyring(auth::resolve_client_id().ok());
     auth_manager.restore();
@@ -31,6 +54,8 @@ fn main() {
             commands::get_app_info,
             commands::get_data_dir,
             commands::ensure_data_dir,
+            commands::legacy_data_info,
+            commands::migrate_legacy_data,
             commands::list_instances,
             commands::get_instance,
             commands::create_instance,
@@ -45,6 +70,8 @@ fn main() {
             commands::start_minecraft_install,
             commands::start_neoforge_install,
             commands::neoforge_versions,
+            commands::start_fabric_install,
+            commands::fabric_loader_versions,
             commands::install_status,
             commands::install_status_for_instance,
             commands::cancel_install,

@@ -1,4 +1,5 @@
 use crate::download;
+use crate::fabric;
 use crate::instances::{GameType, InstanceStatus, InstanceStore, LoaderType};
 use crate::minecraft;
 use crate::neoforge;
@@ -145,20 +146,20 @@ impl InstallManager {
         }
     }
 
-    fn shared_dir(&self) -> PathBuf {
-        self.inner.data_root.join("shared")
+    fn mc_root(&self) -> PathBuf {
+        self.inner.data_root.clone()
     }
 
     fn versions_dir(&self, version: &str) -> PathBuf {
-        self.shared_dir().join("versions").join(version)
+        self.mc_root().join("versions").join(version)
     }
 
     fn libraries_dir(&self) -> PathBuf {
-        self.shared_dir().join("libraries")
+        self.mc_root().join("libraries")
     }
 
     fn assets_dir(&self) -> PathBuf {
-        self.shared_dir().join("assets")
+        self.mc_root().join("assets")
     }
 
     fn assets_objects_dir(&self) -> PathBuf {
@@ -170,11 +171,11 @@ impl InstallManager {
     }
 
     fn natives_dir(&self, version: &str) -> PathBuf {
-        self.shared_dir().join("natives").join(version)
+        self.mc_root().join("natives").join(version)
     }
 
     fn java_dir(&self) -> PathBuf {
-        self.shared_dir().join("java")
+        self.mc_root().join("java")
     }
 
     fn instances_dir(&self) -> PathBuf {
@@ -279,7 +280,7 @@ impl InstallManager {
             return Err("Minecraft install is only available for Minecraft Original".to_string());
         }
         if instance.loader_type != Some(LoaderType::Vanilla) {
-            return Err("NeoForge/Fabric installation is not part of Stage L4A".to_string());
+            return Err("use the loader-specific install command for NeoForge/Fabric instances".to_string());
         }
         let version = instance
             .minecraft_version
@@ -385,6 +386,75 @@ impl InstallManager {
         self.finish_job(job_id, instance_id, &version_key, result);
     }
 
+    /// Starts a Fabric Loader installation for an instance whose
+    /// `loader_type`/`loader_version` select Fabric for Minecraft 1.21.1.
+    /// Mirrors the NeoForge flow: verified Vanilla base first, then the
+    /// official Fabric installer against the shared Minecraft directory.
+    pub fn start_fabric_install(&self, instance_id: &str) -> Result<String, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("Fabric install is only available for Minecraft Original".to_string());
+        }
+        if instance.loader_type != Some(LoaderType::Fabric) {
+            return Err("this instance is not configured for Fabric".to_string());
+        }
+        let version = instance
+            .loader_version
+            .clone()
+            .ok_or_else(|| "instance has no loader_version".to_string())?;
+        fabric::validate_loader_version(&version)?;
+        if instance
+            .minecraft_version
+            .as_deref()
+            .unwrap_or("")
+            != SUPPORTED_VERSION
+        {
+            return Err(format!(
+                "Fabric install supports only Minecraft {SUPPORTED_VERSION}"
+            ));
+        }
+
+        {
+            let active_instances = self.inner.active_instances.lock().expect("active instances lock");
+            if active_instances.contains(instance_id) {
+                return Err("install is already running for this instance".to_string());
+            }
+        }
+        let version_key = fabric::profile_id(&version, SUPPORTED_VERSION);
+        {
+            let active_versions = self.inner.active_versions.lock().expect("active versions lock");
+            if active_versions.contains(&version_key) {
+                return Err(format!("Fabric {version} install is already running"));
+            }
+        }
+
+        let job_id = Uuid::new_v4().to_string();
+        let state = InstallState::new(&job_id, instance_id, &version_key);
+        self.register_job(&job_id, state, Some(instance_id), &version_key);
+
+        let manager = self.clone();
+        let job = job_id.clone();
+        let iid = instance_id.to_string();
+        thread::spawn(move || manager.run_fabric_install(&job, &iid, &version));
+        Ok(job_id)
+    }
+
+    fn run_fabric_install(&self, job_id: &str, instance_id: &str, loader_version: &str) {
+        let outcome = self.fabric_install_inner(job_id, instance_id, loader_version);
+        let result = match outcome {
+            Ok(()) => self
+                .mark_installed(instance_id)
+                .map_err(|error| format!("files installed but failed to update instance.json: {error}")),
+            Err(error) => Err(error),
+        };
+        let version_key = self
+            .state(job_id)
+            .map(|state| state.version.clone())
+            .unwrap_or_else(|| fabric::profile_id(loader_version, SUPPORTED_VERSION));
+        self.finish_job(job_id, instance_id, &version_key, result);
+    }
+
     /// Finds a Java 21+ runtime for running the NeoForge installer: managed
     /// runtime first, then JAVA_HOME/PATH/system candidates.
     fn java_for_installer(&self) -> Result<PathBuf, String> {
@@ -404,23 +474,13 @@ impl InstallManager {
             })
     }
 
-    fn neoforge_install_inner(
-        &self,
-        job_id: &str,
-        instance_id: &str,
-        version: &str,
-    ) -> Result<(), String> {
-        let client = build_agent(300);
-        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
-        let shared = self.shared_dir();
-        let profile_id = format!("neoforge-{version}");
-        let profile_dir = shared.join("versions").join(&profile_id);
-
-        // 1. Vanilla base must be fully present; a leftover version JSON is
-        //    not enough — verify every file and reinstall missing pieces.
-        let vanilla_ready = self
-            .verify_installed_files(SUPPORTED_VERSION)
-            .is_ok();
+    /// Ensures the Vanilla 1.21.1 base is FULLY installed (client.jar,
+    /// libraries, assets — verified by checksum/existence, not just the
+    /// presence of a version JSON). Returns the Minecraft root directory
+    /// that doubles as the Mojang-layout game dir.
+    fn prepare_mc_base(&self, job_id: &str, instance_id: &str) -> Result<PathBuf, String> {
+        let mc_root = self.mc_root();
+        let vanilla_ready = self.verify_installed_files(SUPPORTED_VERSION).is_ok();
         if !vanilla_ready {
             self.update_state(job_id, |state| {
                 state.stage = "vanilla".to_string();
@@ -429,18 +489,17 @@ impl InstallManager {
             self.install_inner(job_id, instance_id)?;
         }
 
-        // 2. The official installer requires a launcher_profiles.json marker
-        //    in the target directory.
-        let profiles_marker = shared.join("launcher_profiles.json");
+        // Official installers require a launcher_profiles.json marker.
+        let profiles_marker = mc_root.join("launcher_profiles.json");
         if !profiles_marker.exists() {
             fs::write(&profiles_marker, br#"{"profiles":{}}"#)
                 .map_err(|error| format!("failed to write {}: {error}", profiles_marker.display()))?;
         }
 
-        // 3. The installer expects the Mojang-layout client jar
-        //    `versions/<mc>/<mc>.jar`; reuse the already-verified client.jar
-        //    instead of downloading it again.
-        let vanilla_dir = shared.join("versions").join(SUPPORTED_VERSION);
+        // The installers expect the Mojang-layout client jar
+        // `versions/<mc>/<mc>.jar`; reuse the already-verified client.jar
+        // instead of downloading it again.
+        let vanilla_dir = mc_root.join("versions").join(SUPPORTED_VERSION);
         let mojom_jar = vanilla_dir.join(format!("{SUPPORTED_VERSION}.jar"));
         if !mojom_jar.exists() {
             let client_jar = vanilla_dir.join("client.jar");
@@ -451,69 +510,94 @@ impl InstallManager {
             }
         }
         // (If client.jar is absent the installer downloads <mc>.jar itself.)
+        Ok(mc_root)
+    }
 
-        // 4. Download the official NeoForge installer jar and verify SHA-1.
+    /// Downloads an official loader installer jar and verifies its SHA-1
+    /// against the checksum published next to it (`<url>.sha1`).
+    fn download_installer_jar(
+        &self,
+        job_id: &str,
+        client: &Agent,
+        cancel: &AtomicBool,
+        label: &str,
+        jar_url: &str,
+        sha1_url: &str,
+        dest: &Path,
+    ) -> Result<(), String> {
         self.update_state(job_id, |state| {
             state.stage = "installer".to_string();
-            state.current = format!("Downloading NeoForge {version} installer");
+            state.current = format!("Downloading {label} installer");
             state.total = 1;
             state.done = 0;
             state.bytes_total = 0;
             state.bytes_done = 0;
             state.percent = -1.0;
         });
-        fs::create_dir_all(&profile_dir)
-            .map_err(|error| format!("failed to create {}: {error}", profile_dir.display()))?;
-        let installer_path = profile_dir.join(format!("neoforge-{version}-installer.jar"));
-        let sha1_text = neoforge::fetch_text(&client, &neoforge::installer_sha1_url(version), "NeoForge installer checksum")?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+        }
+        let sha1_text = neoforge::fetch_text(client, sha1_url, &format!("{label} installer checksum"))?;
         let expected_sha1 = sha1_text.trim().to_string();
         if expected_sha1.len() != 40 || !expected_sha1.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("NeoForge maven returned an invalid installer checksum".to_string());
+            return Err(format!("{label} maven returned an invalid installer checksum"));
         }
         download::download_to_path_no_hash(
-            &client,
-            &neoforge::installer_jar_url(version),
-            &installer_path,
-            &*cancel,
+            client,
+            jar_url,
+            dest,
+            cancel,
             &|bytes| {
                 self.update_state(job_id, |state| {
                     state.bytes_done = state.bytes_done.saturating_add(bytes);
                 });
             },
         )?;
-        let actual_sha1 = download::sha1_file(&installer_path)?;
+        let actual_sha1 = download::sha1_file(dest)?;
         if !actual_sha1.eq_ignore_ascii_case(&expected_sha1) {
-            let _ = fs::remove_file(&installer_path);
-            return Err("NeoForge installer checksum mismatch".to_string());
+            let _ = fs::remove_file(dest);
+            return Err(format!("{label} installer checksum mismatch"));
         }
+        Ok(())
+    }
 
-        // 5. Run the official installer against the shared Minecraft dir.
+    /// Runs `java -jar <installer> <args>` with output captured to a log
+    /// file, honoring the job cancel flag.
+    fn run_installer_jar(
+        &self,
+        job_id: &str,
+        installer_path: &Path,
+        install_log: &Path,
+        label: &str,
+        args: &[String],
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         let java = self.java_for_installer()?;
-        let install_log = profile_dir.join("install.log");
         self.update_state(job_id, |state| {
             state.stage = "installing".to_string();
-            state.current = format!("Running NeoForge {version} installer");
+            state.current = format!("Running {label} installer");
             state.percent = -1.0;
         });
         let log_file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&install_log)
+            .open(install_log)
             .map_err(|error| format!("failed to open {}: {error}", install_log.display()))?;
         let log_err = log_file
             .try_clone()
             .map_err(|error| format!("failed to clone log handle: {error}"))?;
-        let shared_arg = shared.display().to_string();
-        let mut child = Command::new(&java)
-            .arg("-jar")
-            .arg(&installer_path)
-            .arg("--installClient")
-            .arg(&shared_arg)
+        let mut command = Command::new(&java);
+        command.arg("-jar").arg(installer_path);
+        for arg in args {
+            command.arg(arg);
+        }
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::from(log_file))
             .stderr(Stdio::from(log_err))
             .spawn()
-            .map_err(|error| format!("failed to start NeoForge installer: {error}"))?;
+            .map_err(|error| format!("failed to start {label} installer: {error}"))?;
 
         let exit_status = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -528,7 +612,7 @@ impl InstallManager {
             }
         };
         if !exit_status.success() {
-            let tail = fs::read_to_string(&install_log)
+            let tail = fs::read_to_string(install_log)
                 .unwrap_or_default()
                 .lines()
                 .rev()
@@ -539,44 +623,65 @@ impl InstallManager {
                 .collect::<Vec<_>>()
                 .join("\n");
             return Err(format!(
-                "NeoForge installer exited with {exit_status}; log: {}\n{tail}",
+                "{label} installer exited with {exit_status}; log: {}\n{tail}",
                 install_log.display()
             ));
         }
+        Ok(())
+    }
 
-        // 6. Post-install checks: profile JSON exists and the game jar
-        //    (copy of the vanilla client.jar) is in place for the classpath.
+    /// Post-install verification shared by loader installers: the profile
+    /// JSON must exist with a mainClass and every merged library artifact
+    /// must pass its checksum/size check. When `needs_game_jar` is set
+    /// (NeoForge), the profile jar — a copy of the vanilla client.jar used
+    /// as the last classpath entry — must also be in place. Fabric profiles
+    /// contain no game jar; the vanilla client.jar is used directly.
+    fn verify_loader_profile(
+        &self,
+        job_id: &str,
+        mc_root: &Path,
+        profile_id: &str,
+        label: &str,
+        needs_game_jar: bool,
+    ) -> Result<(), String> {
+        let profile_dir = mc_root.join("versions").join(profile_id);
         let profile_json_path = profile_dir.join(format!("{profile_id}.json"));
         let profile_json: Value = serde_json::from_slice(
             &fs::read(&profile_json_path).map_err(|_| {
-                format!("NeoForge installer did not produce {profile_json_path:?}")
+                format!("{label} installer did not produce {}", profile_json_path.display())
             })?,
         )
-        .map_err(|error| format!("failed to parse NeoForge profile json: {error}"))?;
+        .map_err(|error| format!("failed to parse {label} profile json: {error}"))?;
         if profile_json.get("mainClass").and_then(Value::as_str).is_none() {
-            return Err("NeoForge profile json has no mainClass".to_string());
+            return Err(format!("{label} profile json has no mainClass"));
         }
 
-        let game_jar = profile_dir.join(format!("{profile_id}.jar"));
-        if !game_jar.exists() {
-            // Our layout stores the client as client.jar; the Mojang-layout
-            // <mc>.jar produced by the installer is an acceptable fallback.
-            let client_jar = [vanilla_dir.join("client.jar"), vanilla_dir.join(format!("{SUPPORTED_VERSION}.jar"))]
+        if needs_game_jar {
+            let game_jar = profile_dir.join(format!("{profile_id}.jar"));
+            if !game_jar.exists() {
+                // Our layout stores the client as client.jar; the Mojang-layout
+                // <mc>.jar produced by the installer is an acceptable fallback.
+                let vanilla_dir = mc_root.join("versions").join(SUPPORTED_VERSION);
+                let client_jar = [
+                    vanilla_dir.join("client.jar"),
+                    vanilla_dir.join(format!("{SUPPORTED_VERSION}.jar")),
+                ]
                 .into_iter()
                 .find(|path| path.exists())
                 .ok_or_else(|| {
-                    "vanilla client jar is missing; cannot create NeoForge game jar".to_string()
+                    "vanilla client jar is missing; cannot create loader game jar".to_string()
                 })?;
-            fs::copy(&client_jar, &game_jar).map_err(|error| {
-                format!("failed to create {}: {error}", game_jar.display())
-            })?;
+                fs::copy(&client_jar, &game_jar).map_err(|error| {
+                    format!("failed to create {}: {error}", game_jar.display())
+                })?;
+            }
         }
 
         self.update_state(job_id, |state| {
             state.stage = "verify".to_string();
-            state.current = "Verifying NeoForge files".to_string();
+            state.current = format!("Verifying {label} files");
         });
-        let merged = minecraft::resolve_version(&shared.join("versions"), &profile_id)?;
+        let merged = minecraft::resolve_version(&mc_root.join("versions"), profile_id)?;
         for artifact in minecraft::library_artifacts(&merged) {
             if artifact.is_native {
                 continue;
@@ -584,21 +689,117 @@ impl InstallManager {
             let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
             if !download::verify_file(&dest, &artifact.sha1, artifact.size) {
                 return Err(format!(
-                    "NeoForge library failed integrity check: {}",
+                    "{label} library failed integrity check: {}",
                     artifact.path
                 ));
             }
         }
+        Ok(())
+    }
 
+    fn finish_loader_install(
+        &self,
+        job_id: &str,
+        result_text: String,
+    ) -> Result<(), String> {
         self.update_state(job_id, |state| {
             state.stage = "done".to_string();
             state.current = "Installed".to_string();
             state.percent = 100.0;
-            state.result = Some(format!(
-                "NeoForge {version} for Minecraft {SUPPORTED_VERSION} installed"
-            ));
+            state.result = Some(result_text);
         });
         Ok(())
+    }
+
+    fn neoforge_install_inner(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        version: &str,
+    ) -> Result<(), String> {
+        let client = build_agent(300);
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let profile_id = format!("neoforge-{version}");
+        let mc_root = self.prepare_mc_base(job_id, instance_id)?;
+        let profile_dir = mc_root.join("versions").join(&profile_id);
+
+        let installer_path = profile_dir.join(format!("neoforge-{version}-installer.jar"));
+        self.download_installer_jar(
+            job_id,
+            &client,
+            &cancel,
+            &format!("NeoForge {version}"),
+            &neoforge::installer_jar_url(version),
+            &neoforge::installer_sha1_url(version),
+            &installer_path,
+        )?;
+        self.run_installer_jar(
+            job_id,
+            &installer_path,
+            &profile_dir.join("install.log"),
+            &format!("NeoForge {version}"),
+            &[
+                "--installClient".to_string(),
+                mc_root.display().to_string(),
+            ],
+            &cancel,
+        )?;
+        self.verify_loader_profile(job_id, &mc_root, &profile_id, "NeoForge", true)?;
+        self.finish_loader_install(
+            job_id,
+            format!("NeoForge {version} for Minecraft {SUPPORTED_VERSION} installed"),
+        )
+    }
+
+    fn fabric_install_inner(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        loader_version: &str,
+    ) -> Result<(), String> {
+        let client = build_agent(300);
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let profile_id = fabric::profile_id(loader_version, SUPPORTED_VERSION);
+        let mc_root = self.prepare_mc_base(job_id, instance_id)?;
+        let profile_dir = mc_root.join("versions").join(&profile_id);
+
+        // The Fabric installer is versioned independently of the loader;
+        // always use the latest stable release from the official Maven repo.
+        let installer_version = fabric::latest_installer_version(&client)?;
+        let installer_path =
+            profile_dir.join(format!("fabric-installer-{installer_version}.jar"));
+        self.download_installer_jar(
+            job_id,
+            &client,
+            &cancel,
+            &format!("Fabric installer {installer_version}"),
+            &fabric::installer_jar_url(&installer_version),
+            &fabric::installer_sha1_url(&installer_version),
+            &installer_path,
+        )?;
+        self.run_installer_jar(
+            job_id,
+            &installer_path,
+            &profile_dir.join("install.log"),
+            &format!("Fabric loader {loader_version}"),
+            &[
+                "client".to_string(),
+                "-dir".to_string(),
+                mc_root.display().to_string(),
+                "-mcversion".to_string(),
+                SUPPORTED_VERSION.to_string(),
+                "-loader".to_string(),
+                loader_version.to_string(),
+            ],
+            &cancel,
+        )?;
+        self.verify_loader_profile(job_id, &mc_root, &profile_id, "Fabric", false)?;
+        self.finish_loader_install(
+            job_id,
+            format!(
+                "Fabric Loader {loader_version} for Minecraft {SUPPORTED_VERSION} installed"
+            ),
+        )
     }
 
     pub fn start_java_install(&self) -> Result<String, String> {
@@ -1042,20 +1243,33 @@ impl InstallManager {
         .map_err(|error| format!("failed to parse version json: {error}"))?;
 
         // For loader profiles the effective library set comes from the merged
-        // inheritance chain (e.g. neoforge-<v> over 1.21.1).
-        let is_neoforge = instance.loader_type == Some(LoaderType::NeoForge);
+        // inheritance chain (e.g. neoforge-<v> or fabric-loader-<mc>-<v> over
+        // 1.21.1).
+        let loader_profile_id = match instance.loader_type {
+            Some(LoaderType::NeoForge) => {
+                let loader_version = instance
+                    .loader_version
+                    .clone()
+                    .ok_or_else(|| "instance has no loader_version".to_string())?;
+                neoforge::validate_version(&loader_version)?;
+                Some(format!("neoforge-{loader_version}"))
+            }
+            Some(LoaderType::Fabric) => {
+                let loader_version = instance
+                    .loader_version
+                    .clone()
+                    .ok_or_else(|| "instance has no loader_version".to_string())?;
+                fabric::validate_loader_version(&loader_version)?;
+                Some(fabric::profile_id(&loader_version, SUPPORTED_VERSION))
+            }
+            _ => None,
+        };
         let mut profile_json = version_json.clone();
         let mut profile_dir = version_dir.clone();
-        if is_neoforge {
-            let loader_version = instance
-                .loader_version
-                .clone()
-                .ok_or_else(|| "instance has no loader_version".to_string())?;
-            neoforge::validate_version(&loader_version)?;
-            let profile_id = format!("neoforge-{loader_version}");
-            profile_dir = self.versions_dir(&profile_id);
-            profile_json = minecraft::resolve_version(&self.shared_dir().join("versions"), &profile_id)
-                .map_err(|error| format!("NeoForge profile is not installed: {error}"))?;
+        if let Some(profile_id) = &loader_profile_id {
+            profile_dir = self.versions_dir(profile_id);
+            profile_json = minecraft::resolve_version(&self.mc_root().join("versions"), profile_id)
+                .map_err(|error| format!("loader profile is not installed: {error}"))?;
         }
 
         let mut checked = 0usize;
@@ -1073,18 +1287,16 @@ impl InstallManager {
         let (client_sha1, _url, client_size) = minecraft::client_download(&version_json)?;
         check(&version_dir.join("client.jar"), &client_sha1, client_size);
 
-        if is_neoforge {
-            // The profile jar is a byte-identical copy of client.jar.
-            let profile_id = profile_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_string();
-            check(
-                &profile_dir.join(format!("{profile_id}.jar")),
-                &client_sha1,
-                client_size,
-            );
+        // Only NeoForge produces a profile game jar; Fabric launches with
+        // the vanilla client.jar directly.
+        if instance.loader_type == Some(LoaderType::NeoForge) {
+            if let Some(profile_id) = &loader_profile_id {
+                check(
+                    &profile_dir.join(format!("{profile_id}.jar")),
+                    &client_sha1,
+                    client_size,
+                );
+            }
         }
 
         for artifact in minecraft::library_artifacts(&profile_json) {
@@ -1180,7 +1392,7 @@ mod tests {
             .unwrap();
         let manager = InstallManager::new(temp.path().to_path_buf());
         let result = manager.start_minecraft_install(&instance.id);
-        assert!(result.unwrap_err().contains("not part of Stage L4A"));
+        assert!(result.unwrap_err().contains("loader-specific install command"));
     }
 
     #[test]
@@ -1226,7 +1438,7 @@ mod smoke_tests {
             .unwrap();
         let manager = InstallManager::new(temp.path().to_path_buf());
 
-        let java_dir = temp.path().join("shared").join("java");
+        let java_dir = temp.path().join("java");
         let java = crate::java::detect_java(&java_dir, 21);
         assert!(
             java.iter().any(|item| item.compatible),
@@ -1333,7 +1545,7 @@ mod smoke_tests {
 
     // Exercises the NeoForge install path against an already-populated
     // data root. Set NEXTCRAFT_NF_DATA_ROOT to a directory containing
-    // `shared/` (vanilla 1.21.1 files) and `instances/` to skip the large
+    // flat data root (vanilla 1.21.1 files) and `instances/` to skip the large
     // vanilla download; existing files are checksum-verified, not re-fetched.
     #[test]
     #[ignore]
@@ -1374,6 +1586,116 @@ mod smoke_tests {
         // Vanilla assets may be absent in a hand-prepared shared dir; the
         // NeoForge-specific verification must still pass for libraries and
         // profile JSON.
+        let report = manager.verify_instance(&instance.id).unwrap();
+        assert!(
+            report.checked > 0,
+            "verify checked nothing: {report:?}"
+        );
+    }
+
+    fn fabric_input(loader_version: &str) -> CreateInstanceInput {
+        CreateInstanceInput {
+            name: "Fabric".to_string(),
+            game_type: GameType::MinecraftOriginal,
+            minecraft_version: Some(SUPPORTED_VERSION.to_string()),
+            loader_type: Some(LoaderType::Fabric),
+            loader_version: Some(loader_version.to_string()),
+        }
+    }
+
+    fn latest_fabric_loader_version() -> String {
+        let agent = build_agent(60);
+        crate::fabric::list_loader_versions(&agent)
+            .expect("failed to query Fabric Meta API")
+            .into_iter()
+            .next()
+            .expect("no stable Fabric loader versions for 1.21.1")
+    }
+
+    #[test]
+    #[ignore]
+    fn real_fabric_install_smoke() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let version = latest_fabric_loader_version();
+        let instance = store.create(fabric_input(&version)).unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+
+        let job = manager.start_fabric_install(&instance.id).unwrap();
+        let started = Instant::now();
+        loop {
+            let state = manager.status(&job).expect("job state");
+            eprintln!(
+                "stage={} current={} {}/{} {:.1}%",
+                state.stage, state.current, state.done, state.total, state.percent
+            );
+            if state.status != JobStatus::Running {
+                assert_eq!(
+                    state.status,
+                    JobStatus::Done,
+                    "install failed: {:?}",
+                    state.error
+                );
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(2400) {
+                panic!("install timed out");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
+        let report = manager.verify_instance(&instance.id).unwrap();
+        assert!(
+            report.ok,
+            "verify failed: missing={} corrupt={} checked={}",
+            report.missing,
+            report.corrupt,
+            report.checked
+        );
+        let stored = store.get(&instance.id).unwrap();
+        assert_eq!(stored.status, InstanceStatus::Installed);
+    }
+
+    // Exercises the Fabric install path against an already-populated
+    // data root (flat layout: versions/, libraries/, assets/ directly
+    // under the root). Set NEXTCRAFT_FAB_DATA_ROOT to reuse an existing
+    // installation and skip the large vanilla download.
+    #[test]
+    #[ignore]
+    fn real_fabric_on_existing_shared_smoke() {
+        let Ok(root) = std::env::var("NEXTCRAFT_FAB_DATA_ROOT") else {
+            eprintln!("NEXTCRAFT_FAB_DATA_ROOT not set; skipping");
+            return;
+        };
+        let data_root = PathBuf::from(root);
+        let store = InstanceStore::new(data_root.join("instances"));
+        let version = latest_fabric_loader_version();
+        let instance = store.create(fabric_input(&version)).unwrap();
+        let manager = InstallManager::new(data_root);
+
+        let job = manager.start_fabric_install(&instance.id).unwrap();
+        let started = Instant::now();
+        loop {
+            let state = manager.status(&job).expect("job state");
+            eprintln!(
+                "stage={} current={} {}/{} {:.1}%",
+                state.stage, state.current, state.done, state.total, state.percent
+            );
+            if state.status != JobStatus::Running {
+                assert_eq!(
+                    state.status,
+                    JobStatus::Done,
+                    "install failed: {:?}",
+                    state.error
+                );
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(1200) {
+                panic!("install timed out");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
         let report = manager.verify_instance(&instance.id).unwrap();
         assert!(
             report.checked > 0,
