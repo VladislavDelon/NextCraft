@@ -5,12 +5,14 @@ use tracing::info;
 use crate::auth::{AuthManager, AuthStatus, DevicePrompt};
 use crate::installer::{InstallManager, InstallState, VerifyReport};
 use crate::instances::{
-    CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, Instance, InstanceStore,
-    RenameInstanceInput, UpdateInstanceSettingsInput,
+    CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, GameType, Instance,
+    InstanceStore, RenameInstanceInput, UpdateInstanceSettingsInput,
 };
 use crate::java::{self, JavaInfo};
 use crate::launch::{DiagnosticsInfo, GameStatus, LaunchInfo, LaunchManager};
 use crate::minecraft;
+use crate::modpacks::{self, Modpack};
+use crate::mods::{self, InstalledMod};
 use crate::paths;
 use ureq::Agent;
 use tauri::State;
@@ -452,6 +454,272 @@ pub fn open_instance_folder(
     let path_string = path.display().to_string();
     info!("open_instance_folder -> {}", path_string);
     Ok(path_string)
+}
+
+// ---------------------------------------------------------------------------
+// Modrinth catalog
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn modrinth_search(
+    query: String,
+    minecraft_version: String,
+    loader: String,
+    sort: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<crate::modrinth::ModrinthSearchResult, String> {
+    let client = http_agent();
+    let result = crate::modrinth::search_projects(
+        &client,
+        &query,
+        &minecraft_version,
+        &loader,
+        sort.as_deref().unwrap_or("relevance"),
+        limit.unwrap_or(24),
+        offset.unwrap_or(0),
+    )?;
+    info!("modrinth_search -> {} hits", result.hits.len());
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn modrinth_project(id: String) -> Result<crate::modrinth::ModrinthProject, String> {
+    let client = http_agent();
+    crate::modrinth::get_project(&client, &id)
+}
+
+#[tauri::command]
+pub fn modrinth_project_versions(
+    project_id: String,
+    minecraft_version: String,
+    loader: String,
+) -> Result<Vec<crate::modrinth::ModrinthVersion>, String> {
+    let client = http_agent();
+    crate::modrinth::project_versions(&client, &project_id, &minecraft_version, &loader)
+}
+
+#[tauri::command]
+pub fn start_mod_install(
+    instance_id: String,
+    project_id: String,
+    version_id: String,
+    manager: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let job_id = manager.start_mod_install(&instance_id, &project_id, &version_id)?;
+    info!("start_mod_install -> job {job_id} for {instance_id}");
+    Ok(job_id)
+}
+
+// ---------------------------------------------------------------------------
+// Installed mods per instance
+// ---------------------------------------------------------------------------
+
+fn data_root() -> Result<std::path::PathBuf, String> {
+    paths::data_root()
+}
+
+#[tauri::command]
+pub fn list_instance_mods(instance_id: String) -> Result<Vec<InstalledMod>, String> {
+    let root = data_root()?;
+    let store = instance_store()?;
+    let instance = store.get(&instance_id)?;
+    let mods = mods::list_mods(&root, &instance)?;
+    info!("list_instance_mods -> {} mods for {}", mods.len(), instance_id);
+    Ok(mods)
+}
+
+#[tauri::command]
+pub fn set_mod_enabled(
+    instance_id: String,
+    file_name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let root = data_root()?;
+    let store = instance_store()?;
+    let instance = store.get(&instance_id)?;
+    mods::set_mod_enabled(&root, &instance, &file_name, enabled)
+}
+
+#[tauri::command]
+pub fn delete_mod(
+    instance_id: String,
+    file_name: String,
+    confirm_name: String,
+) -> Result<(), String> {
+    let root = data_root()?;
+    let store = instance_store()?;
+    let instance = store.get(&instance_id)?;
+    mods::delete_mod(&root, &instance, &file_name, &confirm_name)
+}
+
+/// Opens the instance's mods folder in the system file manager.
+#[tauri::command]
+pub fn open_mods_folder(instance_id: String) -> Result<String, String> {
+    let root = data_root()?;
+    let store = instance_store()?;
+    let instance = store.get(&instance_id)?;
+    let dir = mods::mods_dir(&root, &instance)?;
+    if !dir.exists() {
+        return Err("mods folder does not exist yet".to_string());
+    }
+    open_path_in_explorer(&dir)?;
+    let path_string = dir.display().to_string();
+    info!("open_mods_folder -> {}", path_string);
+    Ok(path_string)
+}
+
+// ---------------------------------------------------------------------------
+// Modpacks ("сборки")
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateModpackInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub minecraft_version: String,
+    pub loader_type: crate::instances::LoaderType,
+    pub loader_version: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameModpackInput {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackFileInput {
+    pub modpack_id: String,
+    pub path: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModpackModInput {
+    pub modpack_id: String,
+    pub version_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInstanceFromModpackInput {
+    pub modpack_id: String,
+    pub name: String,
+}
+
+#[tauri::command]
+pub fn list_modpacks() -> Result<Vec<modpacks::ModpackSummary>, String> {
+    let packs = modpacks::list_modpacks(&data_root()?)?;
+    info!("list_modpacks -> {} packs", packs.len());
+    Ok(packs)
+}
+
+#[tauri::command]
+pub fn get_modpack(id: String) -> Result<Modpack, String> {
+    modpacks::get_modpack(&data_root()?, &id)
+}
+
+#[tauri::command]
+pub fn create_modpack(input: CreateModpackInput) -> Result<Modpack, String> {
+    let pack = modpacks::create_modpack(
+        &data_root()?,
+        &input.name,
+        &input.description,
+        &input.minecraft_version,
+        input.loader_type,
+        input.loader_version,
+    )?;
+    info!("create_modpack -> {} ({})", pack.id, pack.name);
+    Ok(pack)
+}
+
+#[tauri::command]
+pub fn rename_modpack(input: RenameModpackInput) -> Result<Modpack, String> {
+    modpacks::rename_modpack(&data_root()?, &input.id, &input.name)
+}
+
+#[tauri::command]
+pub fn delete_modpack(id: String) -> Result<(), String> {
+    modpacks::delete_modpack(&data_root()?, &id)
+}
+
+#[tauri::command]
+pub fn add_modpack_mod(input: ModpackModInput) -> Result<Modpack, String> {
+    let client = http_agent();
+    modpacks::add_modrinth_version(&client, &data_root()?, &input.modpack_id, &input.version_id)
+}
+
+#[tauri::command]
+pub fn remove_modpack_file(input: ModpackFileInput) -> Result<Modpack, String> {
+    modpacks::remove_modpack_file(&data_root()?, &input.modpack_id, &input.path)
+}
+
+/// Imports an `.mrpack` (or plain zip with `modrinth.index.json`) into the
+/// modpack store. Returns the created modpack.
+#[tauri::command]
+pub fn import_modpack(path: String) -> Result<Modpack, String> {
+    let pack = modpacks::import_mrpack(&data_root()?, std::path::Path::new(&path))?;
+    info!("import_modpack -> {} ({}) from {}", pack.id, pack.name, path);
+    Ok(pack)
+}
+
+/// Exports a modpack to `dest` (usually picked via the save dialog). When
+/// `dest` is empty the file lands in `data/modpacks/exports/<name>.mrpack`.
+#[tauri::command]
+pub fn export_modpack(id: String, dest: Option<String>) -> Result<String, String> {
+    let root = data_root()?;
+    let pack = modpacks::get_modpack(&root, &id)?;
+    let target = match dest.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        Some(path) => std::path::PathBuf::from(path),
+        None => {
+            let exports = root.join("modpacks").join("exports");
+            std::fs::create_dir_all(&exports)
+                .map_err(|error| format!("failed to create {}: {error}", exports.display()))?;
+            exports.join(format!("{}.mrpack", pack.name.replace(' ', "-")))
+        }
+    };
+    modpacks::export_mrpack(&root, &id, &target)?;
+    info!("export_modpack -> {}", target.display());
+    Ok(target.display().to_string())
+}
+
+#[tauri::command]
+pub fn install_modpack(
+    instance_id: String,
+    modpack_id: String,
+    manager: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let job_id = manager.start_modpack_install(&instance_id, &modpack_id)?;
+    info!("install_modpack -> job {job_id} for {instance_id}");
+    Ok(job_id)
+}
+
+/// Creates a new Minecraft Original profile pre-configured with the modpack's
+/// Minecraft version and loader. Installing the game and the pack are
+/// separate explicit steps afterwards.
+#[tauri::command]
+pub fn create_instance_from_modpack(
+    input: CreateInstanceFromModpackInput,
+) -> Result<Instance, String> {
+    let root = data_root()?;
+    let pack = modpacks::get_modpack(&root, &input.modpack_id)?;
+    let instance = instance_store()?.create(crate::instances::CreateInstanceInput {
+        name: input.name,
+        game_type: GameType::MinecraftOriginal,
+        minecraft_version: Some(pack.minecraft_version.clone()),
+        loader_type: Some(pack.loader_type),
+        loader_version: pack.loader_version.clone(),
+    })?;
+    info!(
+        "create_instance_from_modpack -> {} ({}) from {}",
+        instance.id, instance.name, pack.id
+    );
+    Ok(instance)
 }
 
 /// Opens the newest crash report for the instance, if one exists.

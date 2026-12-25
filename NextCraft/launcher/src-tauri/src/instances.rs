@@ -276,7 +276,7 @@ fn migrate_json(value: Value) -> Result<Value, String> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes).map_err(|error| format!("failed to write {}: {error}", tmp.display()))?;
     if path.exists() {
@@ -358,7 +358,7 @@ impl InstanceStore {
             .map_err(|_| "instance id must be a valid UUID".to_string())
     }
 
-    fn instance_dir(&self, id: &str) -> Result<PathBuf, String> {
+    pub(crate) fn instance_dir(&self, id: &str) -> Result<PathBuf, String> {
         let canonical_id = Self::canonical_id(id)?;
         let root = self.canonical_root()?;
         let candidate = root.join(&canonical_id);

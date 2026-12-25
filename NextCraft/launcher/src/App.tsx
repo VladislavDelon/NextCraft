@@ -3,6 +3,8 @@ import AppLayout from './layouts/AppLayout';
 import InstancesPage from './pages/InstancesPage';
 import NewInstancePage from './pages/NewInstancePage';
 import ManageInstancePage from './pages/ManageInstancePage';
+import ModsPage from './pages/ModsPage';
+import ModpacksPage from './pages/ModpacksPage';
 import SettingsPage from './pages/SettingsPage';
 import { getAppInfo, getDataDir } from './api';
 import type { AppInfo, DataDirInfo, Instance, View } from './types';
@@ -52,7 +54,9 @@ export default function App() {
     <AppLayout active={view} onNavigate={navigate} appInfo={appInfo} backendError={backendError}>
       {view === 'instances' && <InstancesPage onNavigate={navigate} />}
       {view === 'new' && <NewInstancePage onBack={() => navigate('instances')} />}
-      {view === 'manage' && <ManageInstancePage instance={selected} onBack={() => navigate('instances')} />}
+      {view === 'manage' && <ManageInstancePage instance={selected} onBack={() => navigate('instances')} onOpenCatalog={() => navigate('mods')} />}
+      {view === 'mods' && <ModsPage />}
+      {view === 'modpacks' && <ModpacksPage onInstanceCreated={() => navigate('instances')} />}
       {view === 'settings' && <SettingsPage dataDir={dataDir} onDataDirChanged={refreshDataDir} />}
     </AppLayout>
   );

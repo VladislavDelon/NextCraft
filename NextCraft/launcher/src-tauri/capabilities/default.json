@@ -1,6 +1,11 @@
 {
   "identifier": "default",
   "description": "Default capability for NextCraft Launcher",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
 }

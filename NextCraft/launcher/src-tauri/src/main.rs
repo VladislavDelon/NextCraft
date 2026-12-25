@@ -9,6 +9,9 @@ mod instances;
 mod java;
 mod launch;
 mod minecraft;
+mod modpacks;
+mod modrinth;
+mod mods;
 mod neoforge;
 mod paths;
 
@@ -47,6 +50,7 @@ fn main() {
         auth::AuthManager::with_keyring(auth::resolve_client_id().ok());
     auth_manager.restore();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(installer::InstallManager::new(data_root.clone()))
         .manage(launch::LaunchManager::new(data_root.clone()))
         .manage(auth_manager)
@@ -89,6 +93,25 @@ fn main() {
             commands::game_diagnostics,
             commands::open_instance_folder,
             commands::open_crash_report,
+            commands::modrinth_search,
+            commands::modrinth_project,
+            commands::modrinth_project_versions,
+            commands::start_mod_install,
+            commands::list_instance_mods,
+            commands::set_mod_enabled,
+            commands::delete_mod,
+            commands::open_mods_folder,
+            commands::list_modpacks,
+            commands::get_modpack,
+            commands::create_modpack,
+            commands::rename_modpack,
+            commands::delete_modpack,
+            commands::add_modpack_mod,
+            commands::remove_modpack_file,
+            commands::import_modpack,
+            commands::export_modpack,
+            commands::install_modpack,
+            commands::create_instance_from_modpack,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

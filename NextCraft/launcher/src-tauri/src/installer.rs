@@ -1333,6 +1333,280 @@ impl InstallManager {
             ok: missing == 0 && corrupt == 0,
         })
     }
+
+    // ------------------------------------------------------------------
+    // Mod installs (Modrinth) and modpack installs
+    // ------------------------------------------------------------------
+
+    /// Starts a Modrinth mod install for an instance. The instance must be
+    /// Minecraft Original with NeoForge or Fabric — Vanilla profiles cannot
+    /// receive mods. Compatibility (Minecraft version + loader + required
+    /// dependencies) is resolved BEFORE the job is registered, so obviously
+    /// incompatible mods fail fast without spawning a download.
+    pub fn start_mod_install(
+        &self,
+        instance_id: &str,
+        project_id: &str,
+        version_id: &str,
+    ) -> Result<String, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("mods are only available for Minecraft Original".to_string());
+        }
+        let loader = instance
+            .loader_type
+            .ok_or_else(|| "instance has no loader_type".to_string())?;
+        let loader_slug = crate::modrinth::loader_slug(loader)
+            .ok_or_else(|| "Vanilla profiles cannot install mods".to_string())?;
+        let mc_version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+
+        {
+            let active_instances = self.inner.active_instances.lock().expect("active instances lock");
+            if active_instances.contains(instance_id) {
+                return Err("an install is already running for this instance".to_string());
+            }
+        }
+
+        let client = build_agent(120);
+        let version = crate::modrinth::get_version(&client, version_id)?;
+        // Fail fast on hard incompatibility before registering the job.
+        crate::mods::resolve_install(
+            &client,
+            &version,
+            project_id,
+            &version.name,
+            &mc_version,
+            loader_slug,
+        )?;
+
+        let job_id = Uuid::new_v4().to_string();
+        let version_key = format!("mod-{version_id}");
+        let state = InstallState::new(&job_id, instance_id, &version.name);
+        self.register_job(&job_id, state, Some(instance_id), &version_key);
+
+        let manager = self.clone();
+        let job = job_id.clone();
+        let iid = instance_id.to_string();
+        let pid = project_id.to_string();
+        let vid = version_id.to_string();
+        thread::spawn(move || manager.run_mod_install(&job, &iid, &pid, &vid));
+        Ok(job_id)
+    }
+
+    fn run_mod_install(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        project_id: &str,
+        version_id: &str,
+    ) {
+        let result = self.mod_install_inner(job_id, instance_id, project_id, version_id);
+        self.finish_job(
+            job_id,
+            instance_id,
+            &format!("mod-{version_id}"),
+            result,
+        );
+    }
+
+    fn mod_install_inner(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        project_id: &str,
+        version_id: &str,
+    ) -> Result<(), String> {
+        let client = build_agent(300);
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        let loader = instance
+            .loader_type
+            .ok_or_else(|| "instance has no loader_type".to_string())?;
+        let loader_slug = crate::modrinth::loader_slug(loader)
+            .ok_or_else(|| "Vanilla profiles cannot install mods".to_string())?;
+        let mc_version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+
+        self.update_state(job_id, |state| {
+            state.stage = "resolve".to_string();
+            state.current = "Resolving mod and dependencies".to_string();
+        });
+        let version = crate::modrinth::get_version(&client, version_id)?;
+        let resolved = crate::mods::resolve_install(
+            &client,
+            &version,
+            project_id,
+            &version.name,
+            &mc_version,
+            loader_slug,
+        )?;
+        if resolved.files.is_empty() {
+            return Err("mod version has no downloadable files".to_string());
+        }
+        let bytes_total: u64 = resolved
+            .files
+            .iter()
+            .filter_map(|f| f.file.size)
+            .sum();
+        self.update_state(job_id, |state| {
+            state.stage = "download".to_string();
+            state.total = resolved.files.len();
+            state.done = 0;
+            state.bytes_total = bytes_total;
+            state.bytes_done = 0;
+            state.percent = 0.0;
+        });
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let mut per_file: HashMap<String, u64> = HashMap::new();
+        let installed = crate::mods::download_resolved(
+            &client,
+            &self.inner.data_root,
+            &instance,
+            &resolved,
+            &*cancel,
+            &mut |file_name, file_done, _size| {
+                let delta = file_done.saturating_sub(*per_file.get(file_name).unwrap_or(&0));
+                *per_file.entry(file_name.to_string()).or_insert(0) = file_done;
+                self.update_state(job_id, |state| {
+                    state.current = file_name.to_string();
+                    state.bytes_done = state.bytes_done.saturating_add(delta);
+                    state.percent = if state.bytes_total > 0 {
+                        (state.bytes_done as f64 / state.bytes_total as f64 * 100.0).min(100.0)
+                    } else {
+                        0.0
+                    };
+                });
+            },
+        )?;
+        self.update_state(job_id, |state| {
+            state.stage = "index".to_string();
+            state.current = "Updating mod index".to_string();
+            state.done = installed.len();
+        });
+        crate::mods::record_installed(&self.inner.data_root, instance_id, &installed)?;
+
+        let mut summary = format!("Installed {} mod file(s)", installed.len());
+        if !resolved.warnings.is_empty() {
+            summary.push_str(&format!("; {} warning(s)", resolved.warnings.len()));
+        }
+        self.update_state(job_id, |state| state.result = Some(summary));
+        Ok(())
+    }
+
+    /// Starts a modpack install into an existing instance. Files are
+    /// downloaded from the pack's official URLs, hash-verified, and backed up
+    /// before replacement.
+    pub fn start_modpack_install(
+        &self,
+        instance_id: &str,
+        modpack_id: &str,
+    ) -> Result<String, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        // plan_install validates compatibility up front.
+        let _plan = crate::modpacks::plan_install(&self.inner.data_root, &instance, modpack_id)?;
+
+        {
+            let active_instances = self.inner.active_instances.lock().expect("active instances lock");
+            if active_instances.contains(instance_id) {
+                return Err("an install is already running for this instance".to_string());
+            }
+        }
+
+        let job_id = Uuid::new_v4().to_string();
+        let version_key = format!("modpack-{modpack_id}");
+        let pack_name = crate::modpacks::get_modpack(&self.inner.data_root, modpack_id)?
+            .name;
+        let state = InstallState::new(&job_id, instance_id, &pack_name);
+        self.register_job(&job_id, state, Some(instance_id), &version_key);
+
+        let manager = self.clone();
+        let job = job_id.clone();
+        let iid = instance_id.to_string();
+        let mid = modpack_id.to_string();
+        thread::spawn(move || manager.run_modpack_install(&job, &iid, &mid));
+        Ok(job_id)
+    }
+
+    fn run_modpack_install(&self, job_id: &str, instance_id: &str, modpack_id: &str) {
+        let result = self.modpack_install_inner(job_id, instance_id, modpack_id);
+        self.finish_job(
+            job_id,
+            instance_id,
+            &format!("modpack-{modpack_id}"),
+            result,
+        );
+    }
+
+    fn modpack_install_inner(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        modpack_id: &str,
+    ) -> Result<(), String> {
+        let client = build_agent(300);
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        let plan = crate::modpacks::plan_install(&self.inner.data_root, &instance, modpack_id)?;
+        self.update_state(job_id, |state| {
+            state.stage = "download".to_string();
+            state.total = plan.files.len();
+            state.done = 0;
+            state.current = "Preparing".to_string();
+            state.bytes_total = plan
+                .files
+                .iter()
+                .filter_map(|f| f.downloads.iter().filter_map(|d| d.size).next())
+                .sum();
+        });
+        let cancel = self.cancel_flag(job_id).ok_or("missing cancel flag")?;
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let installed = crate::modpacks::install_files(
+            &client,
+            &self.inner.data_root,
+            &store,
+            &instance,
+            &plan,
+            &stamp,
+            &*cancel,
+            &|done, total, path| {
+                self.update_state(job_id, |state| {
+                    state.done = done + 1;
+                    state.total = total;
+                    state.current = path.to_string();
+                });
+            },
+        )?;
+        let overrides = crate::modpacks::install_overrides(
+            &self.inner.data_root,
+            &store,
+            &instance,
+            modpack_id,
+        )?;
+        let mut summary = format!(
+            "Installed {} file(s), {} override(s)",
+            installed.len(),
+            overrides
+        );
+        if !plan.manual_files.is_empty() {
+            summary.push_str(&format!(
+                "; {} file(s) require manual download",
+                plan.manual_files.len()
+            ));
+        }
+        self.update_state(job_id, |state| {
+            state.stage = "done".to_string();
+            state.result = Some(summary);
+            state.percent = 100.0;
+        });
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1701,5 +1975,94 @@ mod smoke_tests {
             report.checked > 0,
             "verify checked nothing: {report:?}"
         );
+    }
+
+    /// Real Modrinth mod install: picks the top search result for two well
+    /// known Fabric mods, installs them into a fresh Fabric instance and
+    /// verifies the mods folder + sidecar index.
+    #[test]
+    #[ignore]
+    fn real_mod_install_smoke() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let loader_version = latest_fabric_loader_version();
+        let instance = store.create(fabric_input(&loader_version)).unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let agent = build_agent(120);
+
+        let mut installed_files = Vec::new();
+        for query in ["fabric api", "mod menu"] {
+            let search = crate::modrinth::search_projects(
+                &agent, query, SUPPORTED_VERSION, "fabric", "downloads", 3, 0,
+            )
+            .expect("modrinth search failed");
+            let hit = search
+                .hits
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("no Modrinth results for {query}"));
+            let versions = crate::modrinth::project_versions(
+                &agent, &hit.project_id, SUPPORTED_VERSION, "fabric",
+            )
+            .expect("modrinth versions failed");
+            let version = versions
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("no compatible versions for {}", hit.title));
+            eprintln!(
+                "installing {} {} ({})",
+                hit.title, version.version_number, version.id
+            );
+
+            let job = manager
+                .start_mod_install(&instance.id, &hit.project_id, &version.id)
+                .expect("start_mod_install failed");
+            let started = Instant::now();
+            loop {
+                let state = manager.status(&job).expect("job state");
+                eprintln!(
+                    "stage={} current={} {}/{} {:.1}%",
+                    state.stage, state.current, state.done, state.total, state.percent
+                );
+                if state.status != JobStatus::Running {
+                    assert_eq!(
+                        state.status,
+                        JobStatus::Done,
+                        "mod install failed: {:?}",
+                        state.error
+                    );
+                    break;
+                }
+                if started.elapsed() > Duration::from_secs(900) {
+                    panic!("mod install timed out");
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            for file in &version.files {
+                installed_files.push(file.filename.clone());
+            }
+        }
+
+        let mods = crate::mods::list_mods(&temp.path().to_path_buf(), &instance).unwrap();
+        assert!(
+            mods.len() >= 2,
+            "expected at least 2 installed mods, got {}: {:?}",
+            mods.len(),
+            mods.iter().map(|m| &m.file_name).collect::<Vec<_>>()
+        );
+        for name in &installed_files {
+            assert!(
+                mods.iter().any(|m| m.file_name == *name),
+                "installed mod file missing from listing: {name}"
+            );
+        }
+        // Enable/disable roundtrip on the first mod.
+        let first = mods[0].file_name.clone();
+        crate::mods::set_mod_enabled(&temp.path().to_path_buf(), &instance, &first, false)
+            .unwrap();
+        let after = crate::mods::list_mods(&temp.path().to_path_buf(), &instance).unwrap();
+        assert!(!after.iter().find(|m| m.file_name == first).unwrap().enabled);
+        crate::mods::set_mod_enabled(&temp.path().to_path_buf(), &instance, &first, true)
+            .unwrap();
     }
 }

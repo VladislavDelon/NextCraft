@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import EmptyState from '../components/EmptyState';
 import InstallPanel from '../components/InstallPanel';
 import LaunchPanel from '../components/LaunchPanel';
+import ModsPanel from '../components/ModsPanel';
 import { updateInstanceSettings } from '../api';
 import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
 interface Props {
   instance: Instance | null;
   onBack: () => void;
+  onOpenCatalog?: () => void;
 }
 
 const BASE_TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
@@ -38,7 +40,7 @@ function subtitle(instance: Instance): string {
   return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
 }
 
-export default function ManageInstancePage({ instance, onBack }: Props) {
+export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: Props) {
   const [tab, setTab] = useState<string>('Моды');
   const [current, setCurrent] = useState<Instance | null>(instance);
   const [javaPath, setJavaPath] = useState('');
@@ -134,14 +136,13 @@ export default function ManageInstancePage({ instance, onBack }: Props) {
       </div>
 
       <div className="panel tab-panel">
-        {tab === 'Моды' && (
+        {tab === 'Моды' && isOriginal && (
+          <ModsPanel instance={current} onOpenCatalog={onOpenCatalog} />
+        )}
+        {tab === 'Моды' && !isOriginal && (
           <EmptyState
             title="Модов пока нет"
-            description={
-              isOriginal
-                ? `Моды будут управляться в ${current.game_directory}/mods после установки Minecraft.`
-                : 'Управление модами движка появится вместе с реализацией NextCraft Engine.'
-            }
+            description="Управление модами движка появится вместе с реализацией NextCraft Engine."
           />
         )}
         {tab === 'Конфиги' && (

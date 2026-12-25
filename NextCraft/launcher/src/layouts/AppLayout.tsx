@@ -12,6 +12,8 @@ interface Props {
 
 const NAV: { id: View; label: string }[] = [
   { id: 'instances', label: 'Мои сборки' },
+  { id: 'mods', label: 'Моды' },
+  { id: 'modpacks', label: 'Сборки' },
   { id: 'new', label: 'Новая сборка' },
   { id: 'settings', label: 'Настройки' },
 ];

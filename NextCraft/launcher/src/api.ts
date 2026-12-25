@@ -12,10 +12,16 @@ import type {
   GameStatus,
   InstallState,
   Instance,
+  InstalledMod,
   JavaInfo,
   LaunchInfo,
   LegacyDataInfo,
   MigrationReport,
+  Modpack,
+  ModpackSummary,
+  ModrinthProject,
+  ModrinthSearchResult,
+  ModrinthVersion,
   RenameInstanceInput,
   UpdateInstanceSettingsInput,
   VerifyReport,
@@ -171,4 +177,122 @@ export function openInstanceFolder(instanceId: string): Promise<string> {
 
 export function openCrashReport(instanceId: string): Promise<string> {
   return invoke<string>('open_crash_report', { instanceId });
+}
+
+// ---------------------------------------------------------------------------
+// Mods / Modrinth
+// ---------------------------------------------------------------------------
+
+export function modrinthSearch(
+  query: string,
+  minecraftVersion: string,
+  loader: string,
+  sort = 'relevance',
+  limit = 24,
+  offset = 0,
+): Promise<ModrinthSearchResult> {
+  return invoke<ModrinthSearchResult>('modrinth_search', {
+    query,
+    minecraftVersion,
+    loader,
+    sort,
+    limit,
+    offset,
+  });
+}
+
+export function modrinthProject(id: string): Promise<ModrinthProject> {
+  return invoke<ModrinthProject>('modrinth_project', { id });
+}
+
+export function modrinthProjectVersions(
+  projectId: string,
+  minecraftVersion: string,
+  loader: string,
+): Promise<ModrinthVersion[]> {
+  return invoke<ModrinthVersion[]>('modrinth_project_versions', {
+    projectId,
+    minecraftVersion,
+    loader,
+  });
+}
+
+export function startModInstall(
+  instanceId: string,
+  projectId: string,
+  versionId: string,
+): Promise<string> {
+  return invoke<string>('start_mod_install', { instanceId, projectId, versionId });
+}
+
+export function listInstanceMods(instanceId: string): Promise<InstalledMod[]> {
+  return invoke<InstalledMod[]>('list_instance_mods', { instanceId });
+}
+
+export function setModEnabled(instanceId: string, fileName: string, enabled: boolean): Promise<void> {
+  return invoke<void>('set_mod_enabled', { instanceId, fileName, enabled });
+}
+
+export function deleteMod(instanceId: string, fileName: string, confirmName: string): Promise<void> {
+  return invoke<void>('delete_mod', { instanceId, fileName, confirmName });
+}
+
+export function openModsFolder(instanceId: string): Promise<string> {
+  return invoke<string>('open_mods_folder', { instanceId });
+}
+
+// ---------------------------------------------------------------------------
+// Modpacks
+// ---------------------------------------------------------------------------
+
+export function listModpacks(): Promise<ModpackSummary[]> {
+  return invoke<ModpackSummary[]>('list_modpacks');
+}
+
+export function getModpack(id: string): Promise<Modpack> {
+  return invoke<Modpack>('get_modpack', { id });
+}
+
+export function createModpack(input: {
+  name: string;
+  description: string;
+  minecraft_version: string;
+  loader_type: 'vanilla' | 'neoforge' | 'fabric';
+  loader_version: string | null;
+}): Promise<Modpack> {
+  return invoke<Modpack>('create_modpack', { input });
+}
+
+export function renameModpack(id: string, name: string): Promise<Modpack> {
+  return invoke<Modpack>('rename_modpack', { input: { id, name } });
+}
+
+export function deleteModpack(id: string): Promise<void> {
+  return invoke<void>('delete_modpack', { id });
+}
+
+export function addModpackMod(modpackId: string, versionId: string): Promise<Modpack> {
+  return invoke<Modpack>('add_modpack_mod', { input: { modpackId, versionId } });
+}
+
+export function removeModpackFile(modpackId: string, path: string): Promise<Modpack> {
+  return invoke<Modpack>('remove_modpack_file', { input: { modpackId, path } });
+}
+
+export function importModpack(path: string): Promise<Modpack> {
+  return invoke<Modpack>('import_modpack', { path });
+}
+
+export function exportModpack(id: string, dest?: string): Promise<string> {
+  return invoke<string>('export_modpack', { id, dest: dest ?? null });
+}
+
+export function installModpack(instanceId: string, modpackId: string): Promise<string> {
+  return invoke<string>('install_modpack', { instanceId, modpackId });
+}
+
+export function createInstanceFromModpack(modpackId: string, name: string): Promise<Instance> {
+  return invoke<Instance>('create_instance_from_modpack', {
+    input: { modpackId, name },
+  });
 }

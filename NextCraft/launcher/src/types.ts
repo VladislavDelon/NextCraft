@@ -1,4 +1,4 @@
-export type View = 'instances' | 'new' | 'manage' | 'settings';
+export type View = 'instances' | 'new' | 'manage' | 'settings' | 'mods' | 'modpacks';
 
 export type GameType = 'minecraft_original' | 'nextcraft_engine';
 export type LoaderType = 'vanilla' | 'neoforge' | 'fabric';
@@ -191,4 +191,132 @@ export interface GameDiagnostics {
   game_dir: string | null;
   latest_crash_report: string | null;
   crash_reports: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Mods / Modrinth
+// ---------------------------------------------------------------------------
+
+export interface ModSource {
+  project_id: string;
+  version_id: string;
+  project_slug: string | null;
+  title: string | null;
+  version_number: string | null;
+}
+
+export interface InstalledMod {
+  file_name: string;
+  enabled: boolean;
+  size: number;
+  title: string;
+  version: string;
+  loader: string;
+  mod_id: string | null;
+  authors: string[];
+  source: ModSource | null;
+  metadata_error: string | null;
+}
+
+export interface ModrinthSearchHit {
+  project_id: string;
+  title: string;
+  description: string | null;
+  slug: string;
+  author: string | null;
+  downloads: number;
+  icon_url: string | null;
+  categories: string[];
+  game_versions: string[];
+  loaders: string[];
+}
+
+export interface ModrinthSearchResult {
+  hits: ModrinthSearchHit[];
+  total_hits: number;
+  offset: number;
+  limit: number;
+}
+
+export interface ModrinthFile {
+  url: string;
+  filename: string;
+  hashes: { sha1?: string; sha512?: string; sha256?: string } | null;
+  size: number | null;
+}
+
+export interface ModrinthDependency {
+  version_id: string | null;
+  project_id: string | null;
+  file_name: string | null;
+  dependency_type: string;
+}
+
+export interface ModrinthVersion {
+  id: string;
+  name: string;
+  version_number: string;
+  loaders: string[];
+  game_versions: string[];
+  files: ModrinthFile[];
+  dependencies: ModrinthDependency[];
+  date_published: string | null;
+}
+
+export interface ModrinthProject {
+  id: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  body: string | null;
+  author: string | null;
+  icon_url: string | null;
+  downloads: number;
+  categories: string[];
+  source_url: string | null;
+  game_versions: string[];
+  loaders: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Modpacks
+// ---------------------------------------------------------------------------
+
+export interface ModpackDownload {
+  url: string;
+  hashes: { sha1?: string; sha512?: string; sha256?: string } | null;
+  size: number | null;
+}
+
+export interface ModpackFile {
+  path: string;
+  hashes: { sha1?: string; sha512?: string; sha256?: string } | null;
+  size: number | null;
+  env: string | null;
+  required_manual: boolean;
+  downloads: ModpackDownload[];
+}
+
+export interface Modpack {
+  schema_version: number;
+  id: string;
+  name: string;
+  description: string;
+  minecraft_version: string;
+  loader_type: LoaderType;
+  loader_version: string | null;
+  files: ModpackFile[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModpackSummary {
+  id: string;
+  name: string;
+  description: string;
+  minecraft_version: string;
+  loader_type: LoaderType;
+  loader_version: string | null;
+  file_count: number;
+  updated_at: string;
 }
