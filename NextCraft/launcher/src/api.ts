@@ -256,9 +256,9 @@ export function getModpack(id: string): Promise<Modpack> {
 export function createModpack(input: {
   name: string;
   description: string;
-  minecraft_version: string;
-  loader_type: 'vanilla' | 'neoforge' | 'fabric';
-  loader_version: string | null;
+  minecraftVersion: string;
+  loaderType: 'vanilla' | 'neoforge' | 'fabric';
+  loaderVersion: string | null;
 }): Promise<Modpack> {
   return invoke<Modpack>('create_modpack', { input });
 }

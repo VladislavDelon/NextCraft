@@ -1,0 +1,23 @@
+[package]
+name = "nextcraft-engine"
+version = "0.1.0"
+edition = "2021"
+description = "NextCraft Engine - standalone voxel game runtime"
+
+# Standalone crate: intentionally NOT a member of the parent NextCraft
+# workspace (bridge/launcher) so the engine builds independently.
+[workspace]
+
+[dependencies]
+winit = "0.30"
+wgpu = "24"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.29"
+serde_json = "1"
+sysinfo = "0.30"
+png = "0.18"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

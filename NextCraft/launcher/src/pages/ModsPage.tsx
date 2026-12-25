@@ -75,7 +75,7 @@ export default function ModsPage() {
         .modrinthSearch(query.trim(), mcVersion, loaderSlug, sort, 24, nextOffset)
         .then((result) => {
           setHits(result.hits);
-          setTotalHits(result.total_hits);
+          setTotalHits(result.totalHits);
           setOffset(nextOffset);
         })
         .catch((err) => setSearchError(String(err)))
@@ -94,11 +94,11 @@ export default function ModsPage() {
     setVersions(null);
     setDetailError(null);
     api
-      .modrinthProject(hit.project_id)
+      .modrinthProject(hit.projectId)
       .then((project) => setDetail((prev) => (prev ? { ...prev, project } : prev)))
       .catch(() => {});
     api
-      .modrinthProjectVersions(hit.project_id, mcVersion, loaderSlug)
+      .modrinthProjectVersions(hit.projectId, mcVersion, loaderSlug)
       .then(setVersions)
       .catch((err) => setDetailError(String(err)));
   };
@@ -124,7 +124,7 @@ export default function ModsPage() {
     if (!instance || !detail) return;
     setDetailError(null);
     api
-      .startModInstall(instance.id, detail.hit.project_id, version.id)
+      .startModInstall(instance.id, detail.hit.projectId, version.id)
       .then((id) => api.installStatus(id))
       .then((state) => state && setInstallJob(state))
       .catch((err) => setDetailError(String(err)));
@@ -204,14 +204,14 @@ export default function ModsPage() {
               <div className="card-grid">
                 {hits.map((hit) => (
                   <button
-                    key={hit.project_id}
+                    key={hit.projectId}
                     type="button"
                     className="card instance-card"
                     onClick={() => openDetail(hit)}
                   >
                     <div className="instance-card__top">
-                      {hit.icon_url ? (
-                        <img src={hit.icon_url} alt="" className="mod-icon" />
+                      {hit.iconUrl ? (
+                        <img src={hit.iconUrl} alt="" className="mod-icon" />
                       ) : (
                         <div className="mod-icon mod-icon--empty">?</div>
                       )}
@@ -296,11 +296,11 @@ export default function ModsPage() {
                     <div key={v.id} className="mod-version-row">
                       <div>
                         <strong>{v.name}</strong>
-                        <span className="muted mono"> {v.version_number}</span>
+                        <span className="muted mono"> {v.versionNumber}</span>
                         <div className="muted">
                           {v.files.map((f) => f.filename).join(', ')}
-                          {v.dependencies.filter((d) => d.dependency_type === 'required').length > 0 &&
-                            ` · +${v.dependencies.filter((d) => d.dependency_type === 'required').length} зависимостей`}
+                          {v.dependencies.filter((d) => d.dependencyType === 'required').length > 0 &&
+                            ` · +${v.dependencies.filter((d) => d.dependencyType === 'required').length} зависимостей`}
                         </div>
                       </div>
                       <button

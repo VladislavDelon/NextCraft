@@ -51,8 +51,8 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
       instances.filter(
         (i) =>
           i.game_type === 'minecraft_original' &&
-          i.loader_type === detail?.loader_type &&
-          i.minecraft_version === detail?.minecraft_version,
+          i.loader_type === detail?.loaderType &&
+          i.minecraft_version === detail?.minecraftVersion,
       ),
     [instances, detail],
   );
@@ -71,9 +71,9 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
       const pack = await api.createModpack({
         name: createName,
         description: createDesc,
-        minecraft_version: createMc,
-        loader_type: createLoader,
-        loader_version: createLoaderVersion.trim() || null,
+        minecraftVersion: createMc,
+        loaderType: createLoader,
+        loaderVersion: createLoaderVersion.trim() || null,
       });
       setShowCreate(false);
       setCreateName('');
@@ -132,9 +132,9 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
 
   const searchMods = async () => {
     if (!detail) return;
-    const loader = detail.loader_type === 'fabric' ? 'fabric' : 'neoforge';
+    const loader = detail.loaderType === 'fabric' ? 'fabric' : 'neoforge';
     try {
-      const result = await api.modrinthSearch(modQuery.trim(), detail.minecraft_version, loader, 'relevance', 12, 0);
+      const result = await api.modrinthSearch(modQuery.trim(), detail.minecraftVersion, loader, 'relevance', 12, 0);
       setModHits(result.hits);
     } catch (err) {
       setError(String(err));
@@ -143,9 +143,9 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
 
   const pickVersions = async (hit: ModrinthSearchHit) => {
     if (!detail) return;
-    const loader = detail.loader_type === 'fabric' ? 'fabric' : 'neoforge';
+    const loader = detail.loaderType === 'fabric' ? 'fabric' : 'neoforge';
     try {
-      const versions = await api.modrinthProjectVersions(hit.project_id, detail.minecraft_version, loader);
+      const versions = await api.modrinthProjectVersions(hit.projectId, detail.minecraftVersion, loader);
       setModVersions({ project: hit, versions });
     } catch (err) {
       setError(String(err));
@@ -280,12 +280,12 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
                 <div>
                   <div className="instance-card__title">{pack.name}</div>
                   <div className="muted">
-                    Minecraft {pack.minecraft_version} · {LOADER_LABELS[pack.loader_type] ?? pack.loader_type}
-                    {pack.loader_version ? ` ${pack.loader_version}` : ''}
+                    Minecraft {pack.minecraftVersion} · {LOADER_LABELS[pack.loaderType] ?? pack.loaderType}
+                    {pack.loaderVersion ? ` ${pack.loaderVersion}` : ''}
                   </div>
                 </div>
               </div>
-              <p className="muted instance-card__desc">{pack.description || `${pack.file_count} файлов`}</p>
+              <p className="muted instance-card__desc">{pack.description || `${pack.fileCount} файлов`}</p>
               <div className="instance-card__actions">
                 <button type="button" className="button button--primary button--sm" onClick={() => openDetail(pack.id)}>
                   Открыть
@@ -318,8 +318,8 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
             </div>
             <div className="modal__body">
               <p className="muted">
-                Minecraft {detail.minecraft_version} · {LOADER_LABELS[detail.loader_type]}
-                {detail.loader_version ? ` ${detail.loader_version}` : ''} · {detail.files.length} файлов
+                Minecraft {detail.minecraftVersion} · {LOADER_LABELS[detail.loaderType]}
+                {detail.loaderVersion ? ` ${detail.loaderVersion}` : ''} · {detail.files.length} файлов
               </p>
               {detail.description && <p>{detail.description}</p>}
 
@@ -357,7 +357,7 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
                       <div className="muted">
                         {f.size ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : ''}
                         {f.env ? ` · env: ${f.env}` : ''}
-                        {f.required_manual ? ' · требуется ручная загрузка' : ''}
+                        {f.requiredManual ? ' · требуется ручная загрузка' : ''}
                       </div>
                     </div>
                     <button type="button" className="button button--danger button--sm" onClick={() => removeFile(f.path)}>
@@ -385,7 +385,7 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
               {modHits !== null && modHits.length > 0 && (
                 <div className="mod-list">
                   {modHits.map((hit) => (
-                    <div key={hit.project_id} className="mod-row">
+                    <div key={hit.projectId} className="mod-row">
                       <div className="mod-row__main">
                         <strong>{hit.title}</strong>
                         <div className="muted">{hit.description}</div>
@@ -404,7 +404,7 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
                     <div key={v.id} className="mod-row">
                       <div className="mod-row__main">
                         <strong>{v.name}</strong>
-                        <span className="muted mono"> {v.version_number}</span>
+                        <span className="muted mono"> {v.versionNumber}</span>
                       </div>
                       <button type="button" className="button button--primary button--sm" onClick={() => addVersion(v)}>
                         Добавить
@@ -417,7 +417,7 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
               <h3>Установка в профиль</h3>
               {compatibleInstances.length === 0 ? (
                 <p className="muted">
-                  Нет совместимых профилей (Minecraft {detail.minecraft_version} + {LOADER_LABELS[detail.loader_type]}).
+                  Нет совместимых профилей (Minecraft {detail.minecraftVersion} + {LOADER_LABELS[detail.loaderType]}).
                 </p>
               ) : (
                 <div className="install-actions">

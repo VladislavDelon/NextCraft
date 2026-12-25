@@ -197,43 +197,45 @@ export interface GameDiagnostics {
 // Mods / Modrinth
 // ---------------------------------------------------------------------------
 
+// NOTE: mod/modpack/modrinth structs in Rust serialize with
+// `rename_all = "camelCase"`, so the wire format uses camelCase keys.
 export interface ModSource {
-  project_id: string;
-  version_id: string;
-  project_slug: string | null;
+  projectId: string;
+  versionId: string;
+  projectSlug: string | null;
   title: string | null;
-  version_number: string | null;
+  versionNumber: string | null;
 }
 
 export interface InstalledMod {
-  file_name: string;
+  fileName: string;
   enabled: boolean;
   size: number;
   title: string;
   version: string;
   loader: string;
-  mod_id: string | null;
+  modId: string | null;
   authors: string[];
   source: ModSource | null;
-  metadata_error: string | null;
+  metadataError: string | null;
 }
 
 export interface ModrinthSearchHit {
-  project_id: string;
+  projectId: string;
   title: string;
   description: string | null;
   slug: string;
   author: string | null;
   downloads: number;
-  icon_url: string | null;
+  iconUrl: string | null;
   categories: string[];
-  game_versions: string[];
+  gameVersions: string[];
   loaders: string[];
 }
 
 export interface ModrinthSearchResult {
   hits: ModrinthSearchHit[];
-  total_hits: number;
+  totalHits: number;
   offset: number;
   limit: number;
 }
@@ -246,21 +248,21 @@ export interface ModrinthFile {
 }
 
 export interface ModrinthDependency {
-  version_id: string | null;
-  project_id: string | null;
-  file_name: string | null;
-  dependency_type: string;
+  versionId: string | null;
+  projectId: string | null;
+  fileName: string | null;
+  dependencyType: string;
 }
 
 export interface ModrinthVersion {
   id: string;
   name: string;
-  version_number: string;
+  versionNumber: string;
   loaders: string[];
-  game_versions: string[];
+  gameVersions: string[];
   files: ModrinthFile[];
   dependencies: ModrinthDependency[];
-  date_published: string | null;
+  datePublished: string | null;
 }
 
 export interface ModrinthProject {
@@ -270,11 +272,11 @@ export interface ModrinthProject {
   description: string | null;
   body: string | null;
   author: string | null;
-  icon_url: string | null;
+  iconUrl: string | null;
   downloads: number;
   categories: string[];
-  source_url: string | null;
-  game_versions: string[];
+  sourceUrl: string | null;
+  gameVersions: string[];
   loaders: string[];
 }
 
@@ -293,30 +295,30 @@ export interface ModpackFile {
   hashes: { sha1?: string; sha512?: string; sha256?: string } | null;
   size: number | null;
   env: string | null;
-  required_manual: boolean;
+  requiredManual: boolean;
   downloads: ModpackDownload[];
 }
 
 export interface Modpack {
-  schema_version: number;
+  schemaVersion: number;
   id: string;
   name: string;
   description: string;
-  minecraft_version: string;
-  loader_type: LoaderType;
-  loader_version: string | null;
+  minecraftVersion: string;
+  loaderType: LoaderType;
+  loaderVersion: string | null;
   files: ModpackFile[];
-  created_at: string;
-  updated_at: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ModpackSummary {
   id: string;
   name: string;
   description: string;
-  minecraft_version: string;
-  loader_type: LoaderType;
-  loader_version: string | null;
-  file_count: number;
-  updated_at: string;
+  minecraftVersion: string;
+  loaderType: LoaderType;
+  loaderVersion: string | null;
+  fileCount: number;
+  updatedAt: string;
 }

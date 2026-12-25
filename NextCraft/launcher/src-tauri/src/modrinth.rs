@@ -40,7 +40,8 @@ pub struct ModrinthDependency {
     pub project_id: Option<String>,
     #[serde(default)]
     pub file_name: Option<String>,
-    #[serde(rename = "dependency_type", default)]
+    // Modrinth API uses snake_case on input; the launcher wire format is camelCase.
+    #[serde(rename(deserialize = "dependency_type"), default)]
     pub dependency_type: String,
 }
 
