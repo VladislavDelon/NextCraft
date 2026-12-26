@@ -34,7 +34,7 @@ const LOADER_LABELS: Record<LoaderType, string> = {
 
 function subtitle(instance: Instance): string {
   if (instance.game_type === 'nextcraft_engine') {
-    return 'NextCraft Engine · профиль в разработке';
+    return 'NextCraft Engine · в разработке';
   }
   const loader = instance.loader_type ? LOADER_LABELS[instance.loader_type] : '—';
   const loaderVersion = instance.loader_version ? ` ${instance.loader_version}` : '';
@@ -46,6 +46,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
   const [current, setCurrent] = useState<Instance | null>(instance);
   const [javaPath, setJavaPath] = useState('');
   const [memoryMb, setMemoryMb] = useState('4096');
+  const [memoryMode, setMemoryMode] = useState<'auto' | 'manual'>('manual');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +57,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
     setCurrent(instance);
     setJavaPath(instance?.java_settings?.path ?? '');
     setMemoryMb(String(instance?.memory_settings.memory_mb ?? 4096));
+    setMemoryMode(instance?.memory_settings.mode === 'auto' ? 'auto' : 'manual');
     setMessage(null);
     setError(null);
     if (instance?.game_type === 'nextcraft_engine') {
@@ -72,8 +74,8 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
       <div className="page">
         <EmptyState
           title="Сборка не выбрана"
-          description="Откройте карточку профиля на экране «Профили», чтобы управлять её данными."
-          actionLabel="К профилям"
+          description="Откройте карточку конфигурации на экране «Игровые конфигурации», чтобы управлять её данными."
+          actionLabel="К конфигурациям"
           onAction={onBack}
         />
       </div>
@@ -85,7 +87,9 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
     ? [...BASE_TABS.slice(0, 4), 'Установка', ...BASE_TABS.slice(4)]
     : [...BASE_TABS];
   const memoryValue = Number(memoryMb);
-  const memoryValid = Number.isInteger(memoryValue) && memoryValue >= 512 && memoryValue <= 65536;
+  const memoryValid =
+    memoryMode === 'auto' ||
+    (Number.isInteger(memoryValue) && memoryValue >= 512 && memoryValue <= 65536);
 
   const handleSave = async () => {
     if (!memoryValid) {
@@ -97,7 +101,10 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
     setMessage(null);
     try {
       const patch: UpdateSettingsPatch = {
-        memory_settings: { memory_mb: memoryValue },
+        memory_settings: {
+          memory_mb: memoryMode === 'manual' ? memoryValue : (instance?.memory_settings.memory_mb ?? 4096),
+          mode: memoryMode,
+        },
       };
       if (isOriginal) {
         patch.java_settings = { path: javaPath.trim() || null };
@@ -125,7 +132,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
           </span>
           <span className="badge badge--status">{STATUS_LABELS[current.status]}</span>
           <button type="button" className="button button--ghost" onClick={onBack}>
-            ← К профилям
+            ← К конфигурациям
           </button>
         </div>
       </header>
@@ -283,18 +290,32 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
             )}
 
             <div className="field">
-              <label htmlFor="memory-mb">Оперативная память, MB</label>
-              <input
-                id="memory-mb"
-                className="input"
-                type="number"
-                min={512}
-                max={65536}
-                step={512}
-                value={memoryMb}
-                onChange={(event) => setMemoryMb(event.target.value)}
-              />
+              <label htmlFor="memory-mode">Режим памяти</label>
+              <select
+                id="memory-mode"
+                className="select"
+                value={memoryMode}
+                onChange={(event) => setMemoryMode(event.target.value as 'auto' | 'manual')}
+              >
+                <option value="auto">AUTO — лаунчер подберёт безопасное значение</option>
+                <option value="manual">MANUAL — ручное значение</option>
+              </select>
             </div>
+            {memoryMode === 'manual' && (
+              <div className="field">
+                <label htmlFor="memory-mb">Оперативная память, MB</label>
+                <input
+                  id="memory-mb"
+                  className="input"
+                  type="number"
+                  min={512}
+                  max={65536}
+                  step={512}
+                  value={memoryMb}
+                  onChange={(event) => setMemoryMb(event.target.value)}
+                />
+              </div>
+            )}
 
             {message && <p className="notice notice--ok">{message}</p>}
             {error && <p className="notice notice--error">{error}</p>}

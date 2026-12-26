@@ -8,9 +8,13 @@ import {
   IconGear,
   IconGlobe,
   IconGrid,
+  IconGauge,
   IconHome,
   IconLayers,
+  IconPackage,
   IconPulse,
+  IconSpark,
+  IconUser,
 } from '../components/Icons';
 import { ToastHost } from '../components/Toast';
 import type { AppInfo, View } from '../types';
@@ -43,21 +47,28 @@ const NAV: NavGroup[] = [
   {
     label: 'Игры',
     items: [
-      { id: 'profiles', label: 'Профили', icon: IconLayers },
+      { id: 'profiles', label: 'Игровые конфигурации', icon: IconLayers },
       { id: 'vanilla', label: 'Vanilla', icon: IconCube },
       { id: 'modded', label: 'Modded', icon: IconGrid },
+      { id: 'catalog', label: 'Каталог модов', icon: IconSpark },
+      { id: 'packs', label: 'Модпаки', icon: IconPackage },
       { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
-      { id: 'worlds', label: 'Мои миры', icon: IconGlobe },
+      { id: 'worlds', label: 'Библиотека миров', icon: IconGlobe },
       { id: 'stats', label: 'Статистика', icon: IconChart },
     ],
   },
   {
     label: 'Система',
     items: [
-      { id: 'java', label: 'Java', icon: IconCoffee },
       { id: 'diagnostics', label: 'Диагностика', icon: IconPulse },
+      { id: 'java', label: 'Java', icon: IconCoffee },
+      { id: 'perf', label: 'Производительность', icon: IconGauge },
       { id: 'settings', label: 'Настройки', icon: IconGear },
     ],
+  },
+  {
+    label: 'Пользователь',
+    items: [{ id: 'users', label: 'Учётная запись', icon: IconUser }],
   },
 ];
 
@@ -102,9 +113,15 @@ export default function AppLayout({
               </span>
               <span className="muted">v{appInfo.appVersion}</span>
               {accountLabel && (
-                <span className={`badge ${accountIsGuest ? 'badge--status' : 'badge--ok'}`}>
+                <button
+                  type="button"
+                  className={`sidebar__user ${accountIsGuest ? 'sidebar__user--guest' : ''}`}
+                  onClick={() => onNavigate('users')}
+                  title="Учётная запись"
+                >
                   {accountLabel}
-                </span>
+                  {accountIsGuest ? ' · гость' : ''}
+                </button>
               )}
             </div>
           ) : (

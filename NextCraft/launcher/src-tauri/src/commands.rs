@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::fs;
 use tracing::{info, warn};
 
 use crate::auth::{AuthManager, AuthStatus, DevicePrompt, McProfile, MinecraftSession};
@@ -555,8 +556,11 @@ pub fn start_mod_install(
 // Installed mods per instance
 // ---------------------------------------------------------------------------
 
+/// Root used by all user-scoped data (instances, modpacks, stats, backups,
+/// worlds). Resolves to `data/users/<active>/`; commands that need the
+/// shared root (libraries, java, versions) go through `paths::` directly.
 fn data_root() -> Result<std::path::PathBuf, String> {
-    paths::data_root()
+    crate::users::active_user_root()
 }
 
 #[tauri::command]
@@ -1046,4 +1050,195 @@ pub fn data_usage() -> Result<DataUsage, String> {
     }
     entries.sort_by(|a, b| b.bytes.cmp(&a.bytes));
     Ok(DataUsage { total_bytes: total, entries })
+}
+
+// ---------------------------------------------------------------------------
+// Stage L16 — local users, system info
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn list_local_users() -> Result<Vec<crate::users::UserInfo>, String> {
+    crate::users::list_users()
+}
+
+#[tauri::command]
+pub fn needs_user_setup() -> Result<bool, String> {
+    crate::users::needs_setup()
+}
+
+#[tauri::command]
+pub fn current_local_user() -> Result<Option<crate::users::UserInfo>, String> {
+    crate::users::current_user()
+}
+
+#[tauri::command]
+pub fn create_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
+    let info = crate::users::create_user(&username, &password)?;
+    // First account becomes the active session automatically.
+    if crate::users::current_user()?.is_none() {
+        let _ = crate::users::switch_user(&info.id);
+    }
+    info!("create_local_user -> {}", info.username);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn login_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
+    let info = crate::users::login(&username, &password)?;
+    info!("login_local_user -> {}", info.username);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn login_as_guest() -> Result<crate::users::UserInfo, String> {
+    let info = crate::users::login_guest()?;
+    info!("login_as_guest");
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn logout_local_user() -> Result<(), String> {
+    crate::users::logout()?;
+    info!("logout_local_user");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn switch_local_user(user_id: String) -> Result<crate::users::UserInfo, String> {
+    let info = crate::users::switch_user(&user_id)?;
+    info!("switch_local_user -> {}", info.username);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn change_local_password(
+    user_id: String,
+    current_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    crate::users::change_password(&user_id, &current_password, &new_password)
+}
+
+#[tauri::command]
+pub fn delete_local_user(user_id: String, confirm_username: String) -> Result<(), String> {
+    crate::users::delete_user(&user_id, &confirm_username)?;
+    info!("delete_local_user -> {}", user_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn system_info() -> crate::system::SystemInfo {
+    crate::system::detect()
+}
+
+#[tauri::command]
+pub fn recommended_memory_mb() -> u32 {
+    crate::system::recommended_memory_mb(&crate::system::detect())
+}
+
+// ---------------------------------------------------------------------------
+// Stage L16 — mod catalog (standalone), install preview, diagnostics
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn mod_catalog_search(
+    query: String,
+    minecraft_version: Option<String>,
+    loader: Option<String>,
+    category: Option<String>,
+    sort: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<crate::modrinth::ModrinthSearchResult, String> {
+    let client = http_agent();
+    let result = crate::modrinth::catalog_search(
+        &client,
+        &crate::modrinth::CatalogQuery {
+            query,
+            minecraft_version,
+            loader,
+            category,
+            sort: sort.unwrap_or_else(|| "relevance".to_string()),
+            limit: limit.unwrap_or(24),
+            offset: offset.unwrap_or(0),
+        },
+    )?;
+    info!("mod_catalog_search -> {} hits", result.hits.len());
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn modrinth_project_versions_all(
+    project_id: String,
+) -> Result<Vec<crate::modrinth::ModrinthVersion>, String> {
+    let client = http_agent();
+    crate::modrinth::project_all_versions(&client, &project_id)
+}
+
+/// Resolves what `start_mod_install` would download (root + dependencies)
+/// without downloading anything — used by the install confirmation dialog.
+#[tauri::command]
+pub fn mod_install_preview(
+    instance_id: String,
+    project_id: String,
+    version_id: String,
+) -> Result<crate::mods::ResolvedInstall, String> {
+    let store = instance_store()?;
+    let instance = store.get(&instance_id)?;
+    if instance.game_type != GameType::MinecraftOriginal {
+        return Err("mods are only available for Minecraft Original".to_string());
+    }
+    let loader = instance
+        .loader_type
+        .ok_or_else(|| "instance has no loader_type".to_string())?;
+    let loader_slug = crate::modrinth::loader_slug(loader)
+        .ok_or_else(|| "Vanilla profiles cannot install mods".to_string())?;
+    let mc_version = instance
+        .minecraft_version
+        .clone()
+        .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+    let client = http_agent();
+    let version = crate::modrinth::get_version(&client, &version_id)?;
+    crate::mods::resolve_install(&client, &version, &project_id, &version.name, &mc_version, loader_slug)
+}
+
+#[tauri::command]
+pub fn run_system_diagnostics() -> crate::diagnostics::DiagnosticsReport {
+    let data = paths::data_root().unwrap_or_default();
+    let user = crate::users::active_user_root().ok();
+    crate::diagnostics::system_checks(&data, user.as_deref())
+}
+
+#[tauri::command]
+pub fn check_world(instance_id: String, world: String) -> Result<crate::diagnostics::DiagnosticsReport, String> {
+    let dir = worlds::world_dir_for(&data_root()?, &instance_id, &world)?;
+    Ok(crate::diagnostics::world_checks(&dir))
+}
+
+/// Saves a diagnostics report as JSON under `data/diagnostics/` and returns
+/// the file path. Used by the "Сохранить отчёт" button.
+#[tauri::command]
+pub fn save_diagnostics_report(report: serde_json::Value) -> Result<String, String> {
+    let root = data_root()?;
+    let dir = root.join("diagnostics");
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let path = dir.join(format!("report-{stamp}.json"));
+    let bytes = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+    fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+    info!("save_diagnostics_report -> {}", path.display());
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub fn get_user_settings() -> Result<serde_json::Value, String> {
+    let root = crate::users::active_user_root()?;
+    Ok(crate::users::load_user_settings(&root))
+}
+
+#[tauri::command]
+pub fn set_user_settings(settings: serde_json::Value) -> Result<serde_json::Value, String> {
+    let root = crate::users::active_user_root()?;
+    crate::users::save_user_settings(&root, &settings)?;
+    Ok(settings)
 }

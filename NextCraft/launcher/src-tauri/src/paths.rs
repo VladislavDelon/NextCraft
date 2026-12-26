@@ -80,8 +80,14 @@ pub fn ensure_data_root() -> Result<(PathBuf, bool, Vec<String>), String> {
     Ok((root, existed, created))
 }
 
+/// Instances live inside the active user's private root
+/// (`data/users/<id>/instances`). Before any user is selected this falls
+/// back to the shared root so pre-login code paths never panic.
 pub fn instances_dir() -> Result<PathBuf, String> {
-    Ok(data_root()?.join("instances"))
+    match crate::users::active_user_root() {
+        Ok(root) => Ok(root.join("instances")),
+        Err(_) => Ok(data_root()?.join("instances")),
+    }
 }
 
 pub fn java_dir() -> Result<PathBuf, String> {

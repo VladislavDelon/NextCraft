@@ -1,0 +1,715 @@
+//! Local NextCraft user accounts.
+//!
+//! Users are entirely local — no Microsoft auth, no network. Each user owns
+//! an isolated directory `data/users/<id>/` containing their instances,
+//! modpacks, stats, backups and settings. Shared data (libraries, assets,
+//! versions, natives, java runtimes, downloads) stays at the data root.
+//!
+//! Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes
+//! (`pbkdf2$<iterations>$<salt_hex>$<hash_hex>`); plaintext is never
+//! persisted. The built-in `guest` user has no password.
+//!
+//! The active user is recorded in `data/users/current.json`. Switching
+//! users takes effect immediately — every command resolves the active
+//! user root at call time.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pbkdf2::pbkdf2_hmac;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::paths;
+
+pub const GUEST_ID: &str = "guest";
+const PBKDF2_ITERATIONS: u32 = 120_000;
+const SALT_LEN: usize = 16;
+const HASH_LEN: usize = 32;
+const MIN_PASSWORD_LEN: usize = 6;
+const MAX_PASSWORD_LEN: usize = 128;
+
+/// Per-user subdirectories created under `data/users/<id>/`.
+const USER_SUBDIRS: &[&str] = &[
+    "instances",
+    "modpacks",
+    "stats",
+    "stats/sessions",
+    "backups",
+    "worlds",
+    "engine/worlds",
+    "engine/logs",
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRecord {
+    pub id: String,
+    pub username: String,
+    pub is_guest: bool,
+    pub created_at: String,
+    /// `None` for the guest account.
+    #[serde(default)]
+    pub password_hash: Option<String>,
+}
+
+/// Public view — never exposes the password hash.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserInfo {
+    pub id: String,
+    pub username: String,
+    pub is_guest: bool,
+    pub created_at: String,
+}
+
+impl From<&UserRecord> for UserInfo {
+    fn from(u: &UserRecord) -> Self {
+        Self {
+            id: u.id.clone(),
+            username: u.username.clone(),
+            is_guest: u.is_guest,
+            created_at: u.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CurrentSession {
+    user_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+pub fn users_dir(data_root: &Path) -> PathBuf {
+    data_root.join("users")
+}
+
+fn user_dir(data_root: &Path, id: &str) -> PathBuf {
+    users_dir(data_root).join(id)
+}
+
+fn user_file(data_root: &Path, id: &str) -> PathBuf {
+    user_dir(data_root, id).join("user.json")
+}
+
+fn current_file(data_root: &Path) -> PathBuf {
+    users_dir(data_root).join("current.json")
+}
+
+/// Marker written once the one-time legacy-data migration has run.
+fn migration_marker(data_root: &Path) -> PathBuf {
+    data_root.join(".l16-users-migrated")
+}
+
+fn ensure_user_dirs(root: &Path) -> Result<(), String> {
+    for rel in USER_SUBDIRS {
+        fs::create_dir_all(root.join(rel))
+            .map_err(|e| format!("create {}: {e}", root.join(rel).display()))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Password hashing (PBKDF2-HMAC-SHA256, salted)
+// ---------------------------------------------------------------------------
+
+fn hash_password(password: &str) -> Result<String, String> {
+    let mut salt = [0u8; SALT_LEN];
+    let uuid_bytes = uuid::Uuid::new_v4();
+    salt.copy_from_slice(&uuid_bytes.as_bytes()[..SALT_LEN]);
+    let mut dk = [0u8; HASH_LEN];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, PBKDF2_ITERATIONS, &mut dk);
+    Ok(format!(
+        "pbkdf2${PBKDF2_ITERATIONS}${}${}",
+        hex_encode(&salt),
+        hex_encode(&dk)
+    ))
+}
+
+fn verify_password(password: &str, stored: &str) -> bool {
+    let parts: Vec<&str> = stored.split('$').collect();
+    if parts.len() != 4 || parts[0] != "pbkdf2" {
+        return false;
+    }
+    let Ok(iterations) = parts[1].parse::<u32>() else {
+        return false;
+    };
+    let (Ok(salt), Ok(expected)) = (hex_decode(parts[2]), hex_decode(parts[3])) else {
+        return false;
+    };
+    let mut dk = vec![0u8; expected.len()];
+    pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, iterations, &mut dk);
+    dk == expected
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    if s.len() % 2 != 0 {
+        return Err("odd hex length".to_string());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+pub fn validate_username(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if !(2..=24).contains(&name.chars().count()) {
+        return Err("имя пользователя: 2–24 символа".to_string());
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(
+            "имя пользователя: только буквы, цифры, '_', '-' и '.'".to_string(),
+        );
+    }
+    Ok(name.to_string())
+}
+
+fn validate_password(raw: &str) -> Result<String, String> {
+    let len = raw.chars().count();
+    if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&len) {
+        return Err(format!(
+            "пароль: от {MIN_PASSWORD_LEN} до {MAX_PASSWORD_LEN} символов"
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// CRUD
+// ---------------------------------------------------------------------------
+
+fn load_user(data_root: &Path, id: &str) -> Result<UserRecord, String> {
+    let path = user_file(data_root, id);
+    let bytes = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
+fn save_user(data_root: &Path, user: &UserRecord) -> Result<(), String> {
+    let dir = user_dir(data_root, &user.id);
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(user).map_err(|e| e.to_string())?;
+    fs::write(user_file(data_root, &user.id), bytes)
+        .map_err(|e| format!("write user.json: {e}"))
+}
+
+fn guest_record() -> UserRecord {
+    UserRecord {
+        id: GUEST_ID.to_string(),
+        username: "Гость".to_string(),
+        is_guest: true,
+        created_at: "builtin".to_string(),
+        password_hash: None,
+    }
+}
+
+/// Ensures the guest account exists on disk.
+fn ensure_guest(data_root: &Path) -> Result<(), String> {
+    let guest = guest_record();
+    if !user_file(data_root, GUEST_ID).exists() {
+        save_user(data_root, &guest)?;
+        ensure_user_dirs(&user_dir(data_root, GUEST_ID))?;
+    }
+    Ok(())
+}
+
+pub fn list_users() -> Result<Vec<UserInfo>, String> {
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    let mut out = Vec::new();
+    let dir = users_dir(&root);
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("read users dir: {e}"))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().to_string();
+            if id == GUEST_ID {
+                out.push(UserInfo::from(&guest_record()));
+                continue;
+            }
+            if let Ok(user) = load_user(&root, &id) {
+                out.push(UserInfo::from(&user));
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.is_guest
+            .cmp(&a.is_guest)
+            .then(a.username.to_lowercase().cmp(&b.username.to_lowercase()))
+    });
+    Ok(out)
+}
+
+/// `true` when no real (non-guest) user exists yet — the frontend shows
+/// the first-run onboarding in that case.
+pub fn needs_setup() -> Result<bool, String> {
+    Ok(list_users()?.iter().all(|u| u.is_guest))
+}
+
+pub fn create_user(username: &str, password: &str) -> Result<UserInfo, String> {
+    let root = paths::data_root()?;
+    let username = validate_username(username)?;
+    let password = validate_password(password)?;
+    ensure_guest(&root)?;
+
+    // Usernames are unique case-insensitively.
+    for existing in list_users()? {
+        if existing.username.eq_ignore_ascii_case(&username) {
+            return Err(format!("пользователь «{username}» уже существует"));
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let record = UserRecord {
+        id: id.clone(),
+        username,
+        is_guest: false,
+        created_at: chrono::Utc::now().to_rfc3339(),
+        password_hash: Some(hash_password(&password)?),
+    };
+    save_user(&root, &record)?;
+    ensure_user_dirs(&user_dir(&root, &id))?;
+    Ok(UserInfo::from(&record))
+}
+
+pub fn login(username: &str, password: &str) -> Result<UserInfo, String> {
+    let root = paths::data_root()?;
+    let username = username.trim();
+    ensure_guest(&root)?;
+    let users = list_users()?;
+    let target = users
+        .iter()
+        .find(|u| u.username.eq_ignore_ascii_case(username))
+        .ok_or_else(|| "неверное имя пользователя или пароль".to_string())?;
+    if target.is_guest {
+        return Err("гостевая учётная запись не требует пароля".to_string());
+    }
+    let record = load_user(&root, &target.id)?;
+    let stored = record
+        .password_hash
+        .as_deref()
+        .ok_or_else(|| "у учётной записи нет пароля".to_string())?;
+    if !verify_password(password, stored) {
+        return Err("неверное имя пользователя или пароль".to_string());
+    }
+    set_current(&root, &record.id)?;
+    maybe_migrate(&root, &user_dir(&root, &record.id))?;
+    Ok(UserInfo::from(&record))
+}
+
+/// Guest mode: selects (creating on demand) the built-in guest account.
+pub fn login_guest() -> Result<UserInfo, String> {
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    set_current(&root, GUEST_ID)?;
+    maybe_migrate(&root, &user_dir(&root, GUEST_ID))?;
+    Ok(UserInfo::from(&guest_record()))
+}
+
+pub fn logout() -> Result<(), String> {
+    let root = paths::data_root()?;
+    let _ = fs::remove_file(current_file(&root));
+    Ok(())
+}
+
+/// Switches the active user without a password (used by the user switcher).
+pub fn switch_user(user_id: &str) -> Result<UserInfo, String> {
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    if user_id == GUEST_ID {
+        set_current(&root, GUEST_ID)?;
+        maybe_migrate(&root, &user_dir(&root, GUEST_ID))?;
+        return Ok(UserInfo::from(&guest_record()));
+    }
+    let record = load_user(&root, user_id)?;
+    set_current(&root, user_id)?;
+    maybe_migrate(&root, &user_dir(&root, user_id))?;
+    Ok(UserInfo::from(&record))
+}
+
+pub fn current_user() -> Result<Option<UserInfo>, String> {
+    let root = paths::data_root()?;
+    let file = current_file(&root);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let bytes = fs::read(&file).map_err(|e| format!("read current.json: {e}"))?;
+    let session: CurrentSession =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse current.json: {e}"))?;
+    if session.user_id == GUEST_ID {
+        ensure_guest(&root)?;
+        return Ok(Some(UserInfo::from(&guest_record())));
+    }
+    match load_user(&root, &session.user_id) {
+        Ok(record) => Ok(Some(UserInfo::from(&record))),
+        // Stale session (user deleted): act as logged out.
+        Err(_) => {
+            let _ = fs::remove_file(&file);
+            Ok(None)
+        }
+    }
+}
+
+fn set_current(data_root: &Path, user_id: &str) -> Result<(), String> {
+    let dir = users_dir(data_root);
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let bytes = serde_json::to_vec_pretty(&CurrentSession {
+        user_id: user_id.to_string(),
+    })
+    .map_err(|e| e.to_string())?;
+    fs::write(current_file(data_root), bytes).map_err(|e| format!("write current.json: {e}"))
+}
+
+pub fn change_password(
+    user_id: &str,
+    current_password: &str,
+    new_password: &str,
+) -> Result<(), String> {
+    let root = paths::data_root()?;
+    let mut record = load_user(&root, user_id)?;
+    if record.is_guest {
+        return Err("у гостевой учётной записи нет пароля".to_string());
+    }
+    let stored = record
+        .password_hash
+        .clone()
+        .ok_or_else(|| "у учётной записи нет пароля".to_string())?;
+    if !verify_password(current_password, &stored) {
+        return Err("текущий пароль неверен".to_string());
+    }
+    let new_password = validate_password(new_password)?;
+    record.password_hash = Some(hash_password(&new_password)?);
+    save_user(&root, &record)
+}
+
+/// Deletes a local account. The guest account cannot be deleted. The user's
+/// whole data directory is removed — the UI requires typing the username to
+/// confirm, since this is irreversible.
+pub fn delete_user(user_id: &str, confirm_username: &str) -> Result<(), String> {
+    let root = paths::data_root()?;
+    if user_id == GUEST_ID {
+        return Err("гостевую учётную запись нельзя удалить".to_string());
+    }
+    let record = load_user(&root, user_id)?;
+    if !record.username.eq_ignore_ascii_case(confirm_username.trim()) {
+        return Err("имя пользователя не совпадает — удаление отменено".to_string());
+    }
+    if current_user()?.map(|u| u.id == user_id).unwrap_or(false) {
+        return Err("нельзя удалить текущего пользователя — сначала переключитесь".to_string());
+    }
+    fs::remove_dir_all(user_dir(&root, user_id))
+        .map_err(|e| format!("delete user dir: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Active user root + legacy migration
+// ---------------------------------------------------------------------------
+
+/// Root of the active user's private data (`data/users/<id>/`).
+/// Falls back to the guest account when a session exists but points nowhere.
+pub fn active_user_root() -> Result<PathBuf, String> {
+    let data = paths::data_root()?;
+    let user = current_user()?.ok_or_else(|| {
+        "сначала войдите в учётную запись или выберите режим гостя".to_string()
+    })?;
+    let root = user_dir(&data, &user.id);
+    ensure_user_dirs(&root)?;
+    Ok(root)
+}
+
+/// All existing user roots — used by process-state recovery at startup,
+/// before any user session is selected.
+pub fn all_user_roots() -> Result<Vec<PathBuf>, String> {
+    let data = paths::data_root()?;
+    let mut out = Vec::new();
+    let dir = users_dir(&data);
+    if dir.is_dir() {
+        for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                out.push(entry.path());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Per-user settings file (`data/users/<id>/settings.json`).
+pub fn user_settings_path(user_root: &Path) -> PathBuf {
+    user_root.join("settings.json")
+}
+
+pub fn load_user_settings(user_root: &Path) -> serde_json::Value {
+    fs::read(user_settings_path(user_root))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+pub fn save_user_settings(user_root: &Path, settings: &serde_json::Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(user_settings_path(user_root), bytes)
+        .map_err(|e| format!("write settings.json: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// One-time migration of pre-L16 data into the first active user
+// ---------------------------------------------------------------------------
+
+/// Top-level directories that belong to a single user (everything else —
+/// libraries, assets, versions, natives, java, downloads — is shared).
+const LEGACY_USER_DIRS: &[&str] = &["instances", "modpacks", "stats", "backups"];
+/// `data/engine/{worlds,logs}` are per-user; `data/engine/bin` stays shared.
+const LEGACY_ENGINE_SUBDIRS: &[&str] = &["worlds", "logs"];
+/// Loose user files at the data root.
+const LEGACY_USER_FILES: &[&str] = &["guest.json"];
+
+fn dir_has_content(path: &Path) -> bool {
+    path.is_dir()
+        && fs::read_dir(path)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+}
+
+/// Moves legacy single-user data into `user_root`. Runs once per data root
+/// (marker file). A small backup of lightweight metadata is copied to
+/// `data/_migration-backup-<ts>/` first; bulk directories are moved with a
+/// same-volume rename, which is atomic and trivially reversible.
+pub fn maybe_migrate(data_root: &Path, user_root: &Path) -> Result<(), String> {
+    if migration_marker(data_root).is_file() {
+        return Ok(());
+    }
+
+    let mut pending_dirs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for name in LEGACY_USER_DIRS {
+        let src = data_root.join(name);
+        if dir_has_content(&src) {
+            pending_dirs.push((src, user_root.join(name)));
+        }
+    }
+    for name in LEGACY_ENGINE_SUBDIRS {
+        let src = data_root.join("engine").join(name);
+        if dir_has_content(&src) {
+            pending_dirs.push((src, user_root.join("engine").join(name)));
+        }
+    }
+    let pending_files: Vec<(PathBuf, PathBuf)> = LEGACY_USER_FILES
+        .iter()
+        .map(|name| (data_root.join(name), user_root.join(name)))
+        .filter(|(src, _)| src.is_file())
+        .collect();
+
+    if pending_dirs.is_empty() && pending_files.is_empty() {
+        fs::write(migration_marker(data_root), b"done")
+            .map_err(|e| format!("write migration marker: {e}"))?;
+        return Ok(());
+    }
+
+    // Backup lightweight metadata before touching anything.
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let backup = data_root.join(format!("_migration-backup-{stamp}"));
+    let _ = fs::create_dir_all(&backup);
+    for name in ["stats", "guest.json", "config.json"] {
+        let src = data_root.join(name);
+        if src.is_dir() {
+            let _ = copy_dir_recursive(&src, &backup.join(name));
+        } else if src.is_file() {
+            let _ = fs::copy(&src, backup.join(name));
+        }
+    }
+    let manifest = serde_json::json!({
+        "migrated_at": chrono::Utc::now().to_rfc3339(),
+        "target_user_root": user_root.display().to_string(),
+        "moved_dirs": pending_dirs.iter().map(|(s, d)| serde_json::json!({
+            "from": s.display().to_string(),
+            "to": d.display().to_string(),
+        })).collect::<Vec<_>>(),
+        "moved_files": pending_files.iter().map(|(s, d)| serde_json::json!({
+            "from": s.display().to_string(),
+            "to": d.display().to_string(),
+        })).collect::<Vec<_>>(),
+        "backup": backup.display().to_string(),
+    });
+    let _ = fs::write(
+        backup.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+    );
+
+    // Move directories (same volume → rename is atomic). When the
+    // destination already exists (placeholder dirs from ensure_user_dirs),
+    // merge child-by-child instead of failing.
+    for (src, dst) in &pending_dirs {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        move_into(src, dst)?;
+    }
+    for (src, dst) in &pending_files {
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        fs::rename(src, dst)
+            .map_err(|e| format!("migrate {} -> {}: {e}", src.display(), dst.display()))?;
+    }
+
+    fs::write(migration_marker(data_root), b"done")
+        .map_err(|e| format!("write migration marker: {e}"))?;
+    Ok(())
+}
+
+/// Moves `src` onto `dst`, merging recursively when both are directories
+/// (placeholder dirs created by ensure_user_dirs). Any real file conflict
+/// aborts the migration — nothing is overwritten.
+fn move_into(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    if !dst.exists() {
+        return fs::rename(src, dst)
+            .map_err(|e| format!("migrate {} -> {}: {e}", src.display(), dst.display()));
+    }
+    if src.is_dir() && dst.is_dir() {
+        for child in fs::read_dir(src)
+            .map_err(|e| format!("read {}: {e}", src.display()))?
+            .flatten()
+        {
+            move_into(&child.path(), &dst.join(child.file_name()))?;
+        }
+        fs::remove_dir(src).map_err(|e| format!("remove emptied {}: {e}", src.display()))?;
+        return Ok(());
+    }
+    Err(format!(
+        "migration conflict: {} already exists in user data",
+        dst.display()
+    ))
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let s = entry.path();
+        let d = dst.join(entry.file_name());
+        if s.is_dir() {
+            copy_dir_recursive(&s, &d)?;
+        } else if s.is_file() {
+            fs::copy(&s, &d).map_err(|e| format!("copy {}: {e}", s.display()))?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn setup() -> (tempfile::TempDir, std::sync::MutexGuard<'static, ()>) {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("NEXTCRAFT_DATA_DIR", tmp.path());
+        (tmp, guard)
+    }
+
+    #[test]
+    fn create_login_and_isolation() {
+        let (_tmp, _guard) = setup();
+        let user = create_user("Steve", "secret123").unwrap();
+        assert!(!user.is_guest);
+        assert!(needs_setup().unwrap() == false);
+
+        // Login works, wrong password rejected.
+        let logged = login("steve", "secret123").unwrap();
+        assert_eq!(logged.id, user.id);
+        assert!(login("steve", "wrong").is_err());
+
+        // Active root is per-user and isolated.
+        let root_a = active_user_root().unwrap();
+        assert!(root_a.ends_with(&user.id));
+        assert!(root_a.join("instances").is_dir());
+
+        // Second user gets a different root.
+        let user2 = create_user("Alex", "password1").unwrap();
+        switch_user(&user2.id).unwrap();
+        let root_b = active_user_root().unwrap();
+        assert_ne!(root_a, root_b);
+        switch_user(&user.id).unwrap();
+        assert_eq!(active_user_root().unwrap(), root_a);
+
+        logout().unwrap();
+        assert!(current_user().unwrap().is_none());
+        assert!(active_user_root().is_err());
+    }
+
+    #[test]
+    fn guest_mode_works_without_password() {
+        let (_tmp, _guard) = setup();
+        let guest = login_guest().unwrap();
+        assert!(guest.is_guest);
+        assert!(active_user_root().unwrap().ends_with(GUEST_ID));
+        // Guest cannot login with a password flow.
+        assert!(login("Гость", "x").is_err());
+    }
+
+    #[test]
+    fn migration_moves_legacy_data_once() {
+        let (tmp, _guard) = setup();
+        let data = tmp.path().to_path_buf();
+        // Simulate legacy layout.
+        fs::create_dir_all(data.join("instances/abc/minecraft/saves/w")).unwrap();
+        fs::write(data.join("instances/abc/instance.json"), b"{}").unwrap();
+        fs::write(data.join("guest.json"), b"{}").unwrap();
+        fs::create_dir_all(data.join("stats/sessions")).unwrap();
+        fs::write(data.join("stats/sessions/s.json"), b"{}").unwrap();
+        fs::create_dir_all(data.join("engine/worlds")).unwrap();
+        fs::write(data.join("engine/worlds/w.dat"), b"x").unwrap();
+        // Shared data must NOT move.
+        fs::create_dir_all(data.join("libraries")).unwrap();
+        fs::write(data.join("libraries/lib.jar"), b"j").unwrap();
+
+        let guest_root = user_dir(&data, GUEST_ID);
+        ensure_user_dirs(&guest_root).unwrap();
+        maybe_migrate(&data, &guest_root).unwrap();
+
+        assert!(guest_root.join("instances/abc/instance.json").is_file());
+        assert!(guest_root.join("stats/sessions/s.json").is_file());
+        assert!(guest_root.join("guest.json").is_file());
+        assert!(guest_root.join("engine/worlds/w.dat").is_file());
+        assert!(data.join("libraries/lib.jar").is_file());
+        assert!(!data.join("instances").exists());
+        // Backup exists with stats copy.
+        let backups: Vec<_> = fs::read_dir(&data)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("_migration-backup-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+
+        // Second run is a no-op.
+        maybe_migrate(&data, &guest_root).unwrap();
+    }
+}

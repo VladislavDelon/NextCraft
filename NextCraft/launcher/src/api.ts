@@ -6,7 +6,11 @@ import type {
   CreateInstanceInput,
   DataDirInfo,
   DataUsage,
+  DiagnosticsReport,
   GameStats,
+  ResolvedInstall,
+  SystemInfo,
+  UserInfo,
   WorldBackup,
   WorldInfo,
   DeleteInstanceInput,
@@ -413,4 +417,112 @@ export function gameStats(): Promise<GameStats> {
 
 export function dataUsage(): Promise<DataUsage> {
   return invoke<DataUsage>('data_usage');
+}
+
+// ---------------------------------------------------------------------------
+// Stage L16 — local users, system info, mod catalog, diagnostics
+// ---------------------------------------------------------------------------
+
+export function needsUserSetup(): Promise<boolean> {
+  return invoke<boolean>('needs_user_setup');
+}
+
+export function currentLocalUser(): Promise<UserInfo | null> {
+  return invoke<UserInfo | null>('current_local_user');
+}
+
+export function listLocalUsers(): Promise<UserInfo[]> {
+  return invoke<UserInfo[]>('list_local_users');
+}
+
+export function createLocalUser(username: string, password: string): Promise<UserInfo> {
+  return invoke<UserInfo>('create_local_user', { username, password });
+}
+
+export function loginLocalUser(username: string, password: string): Promise<UserInfo> {
+  return invoke<UserInfo>('login_local_user', { username, password });
+}
+
+export function loginAsGuest(): Promise<UserInfo> {
+  return invoke<UserInfo>('login_as_guest');
+}
+
+export function logoutLocalUser(): Promise<void> {
+  return invoke<void>('logout_local_user');
+}
+
+export function switchLocalUser(userId: string): Promise<UserInfo> {
+  return invoke<UserInfo>('switch_local_user', { userId });
+}
+
+export function changeLocalPassword(
+  userId: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  return invoke<void>('change_local_password', { userId, currentPassword, newPassword });
+}
+
+export function deleteLocalUser(userId: string, confirmUsername: string): Promise<void> {
+  return invoke<void>('delete_local_user', { userId, confirmUsername });
+}
+
+export function systemInfo(): Promise<SystemInfo> {
+  return invoke<SystemInfo>('system_info');
+}
+
+export function recommendedMemoryMb(): Promise<number> {
+  return invoke<number>('recommended_memory_mb');
+}
+
+export function modCatalogSearch(params: {
+  query: string;
+  minecraftVersion?: string | null;
+  loader?: string | null;
+  category?: string | null;
+  sort?: string | null;
+  limit?: number | null;
+  offset?: number | null;
+}): Promise<ModrinthSearchResult> {
+  return invoke<ModrinthSearchResult>('mod_catalog_search', {
+    query: params.query,
+    minecraftVersion: params.minecraftVersion ?? null,
+    loader: params.loader ?? null,
+    category: params.category ?? null,
+    sort: params.sort ?? null,
+    limit: params.limit ?? null,
+    offset: params.offset ?? null,
+  });
+}
+
+export function modrinthProjectVersionsAll(projectId: string): Promise<ModrinthVersion[]> {
+  return invoke<ModrinthVersion[]>('modrinth_project_versions_all', { projectId });
+}
+
+export function modInstallPreview(
+  instanceId: string,
+  projectId: string,
+  versionId: string,
+): Promise<ResolvedInstall> {
+  return invoke<ResolvedInstall>('mod_install_preview', { instanceId, projectId, versionId });
+}
+
+export function runSystemDiagnostics(): Promise<DiagnosticsReport> {
+  return invoke<DiagnosticsReport>('run_system_diagnostics');
+}
+
+export function checkWorld(instanceId: string, world: string): Promise<DiagnosticsReport> {
+  return invoke<DiagnosticsReport>('check_world', { instanceId, world });
+}
+
+export function saveDiagnosticsReport(report: DiagnosticsReport): Promise<string> {
+  return invoke<string>('save_diagnostics_report', { report });
+}
+
+export function getUserSettings(): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('get_user_settings');
+}
+
+export function setUserSettings(settings: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('set_user_settings', { settings });
 }

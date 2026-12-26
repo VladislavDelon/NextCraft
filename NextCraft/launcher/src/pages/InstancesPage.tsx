@@ -19,8 +19,8 @@ interface Props {
 
 const PRESET_META: Record<NonNullable<Props['preset']>, { title: string; desc: string }> = {
   all: {
-    title: 'Профили',
-    desc: 'Игровые профили Minecraft Original и NextCraft Engine с изолированными данными.',
+    title: 'Игровые конфигурации',
+    desc: 'Отдельные установки игры: своя версия Minecraft, загрузчик, моды, Java и память. Данные изолированы по пользователям.',
   },
   vanilla: {
     title: 'Vanilla',
@@ -28,11 +28,11 @@ const PRESET_META: Record<NonNullable<Props['preset']>, { title: string; desc: s
   },
   modded: {
     title: 'Modded',
-    desc: 'Профили с Fabric и NeoForge — моды и сборки.',
+    desc: 'Конфигурации с Fabric и NeoForge — моды и сборки.',
   },
   engine: {
     title: 'NextCraft Engine',
-    desc: 'Профили собственного движка NextCraft.',
+    desc: 'Конфигурации собственного движка NextCraft.',
   },
 };
 
@@ -49,6 +49,14 @@ function matchesPreset(instance: Instance, preset: Props['preset']): boolean {
   return true;
 }
 
+type SortId = 'updated' | 'created' | 'name';
+
+const SORTS: { id: SortId; label: string }[] = [
+  { id: 'updated', label: 'По обновлению' },
+  { id: 'created', label: 'По созданию' },
+  { id: 'name', label: 'По имени' },
+];
+
 export default function InstancesPage({ onNavigate, preset = 'all', bare = false }: Props) {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -58,11 +66,40 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [loaderFilter, setLoaderFilter] = useState('all');
+  const [sort, setSort] = useState<SortId>('updated');
 
-  const filtered = useMemo(
-    () => instances.filter((i) => matchesPreset(i, preset)),
-    [instances, preset],
-  );
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    let list = instances.filter((i) => matchesPreset(i, preset));
+    if (loaderFilter !== 'all') {
+      if (loaderFilter === 'engine') {
+        list = list.filter((i) => i.game_type === 'nextcraft_engine');
+      } else {
+        list = list.filter(
+          (i) => i.game_type === 'minecraft_original' && i.loader_type === loaderFilter,
+        );
+      }
+    }
+    if (q) {
+      list = list.filter(
+        (i) =>
+          i.name.toLowerCase().includes(q) ||
+          (i.minecraft_version ?? '').toLowerCase().includes(q) ||
+          (i.loader_version ?? '').toLowerCase().includes(q),
+      );
+    }
+    const sorted = [...list];
+    if (sort === 'name') {
+      sorted.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    } else if (sort === 'created') {
+      sorted.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    } else {
+      sorted.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    return sorted;
+  }, [instances, preset, search, loaderFilter, sort]);
 
   const refresh = () => {
     listInstances()
@@ -97,7 +134,7 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
     setNotice(null);
     try {
       const info = await launchGame(instance.id);
-      setNotice(`Игра запущена: ${instance.name} (PID ${info.pid}). Управление — в карточке профиля.`);
+      setNotice(`Игра запущена: ${instance.name} (PID ${info.pid}). Управление — в карточке конфигурации.`);
       onNavigate('manage', instance);
     } catch (err) {
       setError(String(err));
@@ -153,11 +190,43 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
               Настройки
             </button>
             <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
-              Новый профиль
+              Новая конфигурация
             </button>
           </div>
         )}
       </header>
+      )}
+
+      {!bare && (
+        <div className="toolbar">
+          <input
+            className="input toolbar__search"
+            placeholder="Поиск по имени, версии или загрузчику…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <select
+            className="select"
+            value={loaderFilter}
+            onChange={(e) => setLoaderFilter(e.target.value)}
+          >
+            <option value="all">Все типы</option>
+            <option value="vanilla">Vanilla</option>
+            <option value="fabric">Fabric</option>
+            <option value="neoforge">NeoForge</option>
+            <option value="engine">NextCraft Engine</option>
+          </select>
+          <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SortId)}>
+            {SORTS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+          <span className="muted toolbar__count">
+            {filtered.length} из {instances.length}
+          </span>
+        </div>
       )}
 
       {error && <div className="notice notice--error">{error}</div>}
@@ -173,19 +242,19 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
         <EmptyState
           title={
             preset === 'all'
-              ? 'Пока нет ни одного профиля'
+              ? 'Пока нет ни одной конфигурации'
               : preset === 'vanilla'
-                ? 'Vanilla-профилей нет'
+                ? 'Vanilla-конфигураций нет'
                 : preset === 'modded'
-                  ? 'Modded-профилей нет'
-                  : 'Профилей движка нет'
+                  ? 'Modded-конфигураций нет'
+                  : 'Конфигураций движка нет'
           }
           description={
             preset === 'engine'
               ? 'Миры NextCraft Engine управляются в разделе «NextCraft Engine».'
-              : 'Создайте профиль Minecraft Original или откройте раздел NextCraft Engine.'
+              : 'Создайте конфигурацию Minecraft Original или откройте раздел NextCraft Engine.'
           }
-          actionLabel={preset === 'engine' ? 'Открыть Engine' : 'Новый профиль'}
+          actionLabel={preset === 'engine' ? 'Открыть Engine' : 'Новая конфигурация'}
           onAction={() => (preset === 'engine' ? onNavigate('engine') : onNavigate('new'))}
           secondaryLabel="Настройки"
           onSecondary={() => onNavigate('settings')}
@@ -208,12 +277,12 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
 
       {modal && (
         <Modal
-          title={modal.kind === 'rename' ? 'Переименовать профиль' : 'Удалить профиль'}
+          title={modal.kind === 'rename' ? 'Переименовать конфигурацию' : 'Удалить конфигурацию'}
           onClose={closeModal}
         >
           {modal.kind === 'rename' ? (
             <>
-              <p className="muted">UUID профиля не изменится: {modal.instance.id}</p>
+              <p className="muted">UUID конфигурации не изменится: {modal.instance.id}</p>
               <div className="field">
                 <label htmlFor="rename-input">Новое название</label>
                 <input
@@ -228,7 +297,7 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
           ) : (
             <>
               <p>
-                Будет удалён только каталог этого профиля. Введите точное название для подтверждения:
+                Будет удалён только каталог этой конфигурации. Введите точное название для подтверждения:
               </p>
               <p className="mono">{modal.instance.name}</p>
               <div className="field">

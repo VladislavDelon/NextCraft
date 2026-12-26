@@ -17,9 +17,19 @@ use crate::paths;
 // Paths
 // ---------------------------------------------------------------------------
 
-/// `<data>/engine` — engine data root passed to the exe via --data-root.
-pub fn engine_root() -> Result<PathBuf, String> {
+/// `<data>/engine` — shared engine root: only the bundled exe lives here.
+fn shared_engine_root() -> Result<PathBuf, String> {
     Ok(paths::data_root()?.join("engine"))
+}
+
+/// Per-user engine data root (`data/users/<id>/engine`) passed to the exe
+/// via --data-root, so worlds/logs are isolated per account. Falls back to
+/// the shared root before a user is selected.
+pub fn engine_root() -> Result<PathBuf, String> {
+    match crate::users::active_user_root() {
+        Ok(root) => Ok(root.join("engine")),
+        Err(_) => shared_engine_root(),
+    }
 }
 
 pub fn worlds_dir() -> Result<PathBuf, String> {
@@ -88,7 +98,7 @@ fn exe_candidates() -> Vec<PathBuf> {
             out.push(dir.join("engine").join("bin").join("nextcraft-engine.exe"));
         }
     }
-    if let Ok(root) = engine_root() {
+    if let Ok(root) = shared_engine_root() {
         out.push(root.join("bin").join("nextcraft-engine.exe"));
     }
     // Dev layout: data root is NextCraft/launcher/src-tauri/target/<profile>/data,
@@ -142,6 +152,8 @@ pub struct EngineWorldInfo {
     /// Сколько NCE1-чанков сохранено на диске (прогресс мира).
     pub saved_chunks: u64,
     pub has_player_state: bool,
+    /// Реальный размер папки мира в байтах.
+    pub size_bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -224,6 +236,17 @@ fn count_files(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn dir_size_bytes(dir: &Path) -> u64 {
+    walkdir::WalkDir::new(dir)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
 pub fn list_worlds() -> Result<Vec<EngineWorldInfo>, String> {
     let root = worlds_dir()?;
     let mut worlds = Vec::new();
@@ -266,6 +289,7 @@ pub fn list_worlds() -> Result<Vec<EngineWorldInfo>, String> {
             worlds.push(EngineWorldInfo {
                 saved_chunks: count_files(&path.join("chunks")),
                 has_player_state: path.join("player.json").is_file(),
+                size_bytes: dir_size_bytes(&path),
                 name,
                 seed,
                 created_at,
@@ -323,6 +347,7 @@ pub fn create_world(input: &CreateEngineWorldInput) -> Result<EngineWorldInfo, S
         backend,
         saved_chunks: 0,
         has_player_state: false,
+        size_bytes: dir_size_bytes(&dir),
     })
 }
 
@@ -442,7 +467,7 @@ impl EngineManager {
                 log_path: log_path.clone(),
             },
         );
-        if let Ok(root) = crate::paths::data_root() {
+        if let Ok(root) = crate::users::active_user_root().or_else(|_| crate::paths::data_root()) {
             crate::sessions::record_start(&root, "engine", &name, pid);
         }
         crate::branding::brand_game_window(
@@ -463,7 +488,7 @@ impl EngineManager {
         if let Some(proc_) = map.get_mut(world) {
             match proc_.child.try_wait() {
                 Ok(Some(status)) => {
-                    if let Ok(root) = crate::paths::data_root() {
+                    if let Ok(root) = crate::users::active_user_root().or_else(|_| crate::paths::data_root()) {
                         crate::sessions::record_end(
                             &root,
                             proc_.pid,
@@ -510,7 +535,7 @@ impl EngineManager {
             Some(proc_) => {
                 let _ = proc_.child.kill();
                 let status = proc_.child.wait().ok();
-                if let Ok(root) = crate::paths::data_root() {
+                if let Ok(root) = crate::users::active_user_root().or_else(|_| crate::paths::data_root()) {
                     crate::sessions::record_end(
                         &root,
                         proc_.pid,

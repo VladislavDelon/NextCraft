@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import SectionCard from '../components/SectionCard';
 import { ensureDataDir, legacyDataInfo, migrateLegacyData, setGuestName } from '../api';
-import type { AuthStatus, DataDirInfo, GuestProfile, LegacyDataInfo, MigrationReport } from '../types';
+import type {
+  AuthStatus,
+  DataDirInfo,
+  GuestProfile,
+  LegacyDataInfo,
+  MigrationReport,
+  View,
+} from '../types';
 
 interface Props {
   dataDir: DataDirInfo | null;
@@ -10,6 +17,7 @@ interface Props {
   onGuestChanged?: (profile: GuestProfile) => void;
   auth?: AuthStatus | null;
   onAuthChanged?: () => void;
+  onNavigate?: (view: View) => void;
 }
 
 export default function SettingsPage({
@@ -18,6 +26,7 @@ export default function SettingsPage({
   guest,
   onGuestChanged,
   auth,
+  onNavigate,
 }: Props) {
   const [ensuring, setEnsuring] = useState(false);
   const [guestName, setGuestNameValue] = useState('');
@@ -101,9 +110,21 @@ export default function SettingsPage({
 
       <SectionCard
         title="Аккаунт"
-        description="Режим работы лаунчера. Гостевой режим не требует Microsoft-авторизации."
+        description="Локальная учётная запись NextCraft управляется в разделе «Учётная запись»: вход, переключение пользователей, пароли. Имя гостя ниже — это имя игрока внутри игры."
       >
         <div className="settings-list">
+          {onNavigate && (
+            <div className="settings-row">
+              <span />
+              <button
+                type="button"
+                className="button button--primary button--sm"
+                onClick={() => onNavigate('users')}
+              >
+                Открыть учётную запись
+              </button>
+            </div>
+          )}
           <div className="settings-row">
             <span>Режим</span>
             <span className="mono">
@@ -138,7 +159,7 @@ export default function SettingsPage({
               {guestMessage && <p className="notice notice--ok">{guestMessage}</p>}
               {guestError && <p className="notice notice--error">{guestError}</p>}
               <p className="muted">
-                Профиль хранится в data/guest.json. Вход через Microsoft остаётся доступным
+                Игровой профиль хранится в data/guest.json. Вход через Microsoft остаётся доступным
                 в карточке сборки Minecraft Original.
               </p>
             </>
@@ -179,26 +200,31 @@ export default function SettingsPage({
         </div>
       </SectionCard>
 
-      <SectionCard title="Java" description="Выбор Java для сборок. Автоопределение появится на Stage L4.">
+      <SectionCard
+        title="Java и производительность"
+        description="Детект и установка Java, режимы памяти AUTO/MANUAL и системная информация."
+      >
         <div className="settings-list">
           <div className="settings-row">
-            <span>Режим</span>
-            <span className="mono">Авто (Java 21 для Minecraft 1.21.1)</span>
+            <span>Java Runtime</span>
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              onClick={() => onNavigate?.('java')}
+            >
+              Открыть Java
+            </button>
           </div>
           <div className="settings-row">
-            <span>Путь к Java</span>
-            <span className="mono muted">Не задан</span>
+            <span>Память (AUTO/MANUAL)</span>
+            <button
+              type="button"
+              className="button button--ghost button--sm"
+              onClick={() => onNavigate?.('perf')}
+            >
+              Открыть производительность
+            </button>
           </div>
-        </div>
-      </SectionCard>
-
-      <SectionCard title="Оперативная память" description="Лимит RAM для запуска игры.">
-        <div className="settings-list">
-          <div className="settings-row">
-            <span>По умолчанию</span>
-            <span className="mono">4096 MB</span>
-          </div>
-          <input type="range" min={2048} max={16384} step={512} defaultValue={4096} disabled />
         </div>
       </SectionCard>
 

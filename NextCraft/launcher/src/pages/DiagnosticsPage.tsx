@@ -1,154 +1,407 @@
-import { useCallback, useEffect, useState } from 'react';
-import { toastError } from '../components/Toast';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { toastError, toastOk } from '../components/Toast';
 import * as api from '../api';
-import type { GameDiagnostics, InstallState, Instance } from '../types';
+import type {
+  DiagnosticsReport,
+  GameDiagnostics,
+  InstallState,
+  Instance,
+  InstalledMod,
+  VerifyReport,
+  WorldInfo,
+} from '../types';
+
+// ---------------------------------------------------------------------------
+// Small report renderer
+// ---------------------------------------------------------------------------
+
+const STATUS_LABELS: Record<string, string> = {
+  ok: 'OK',
+  warn: 'Предупреждение',
+  error: 'Ошибка',
+  info: 'Инфо',
+  skip: 'Пропущено',
+};
+
+function statusBadge(status: string) {
+  const cls =
+    status === 'ok'
+      ? 'badge--ok'
+      : status === 'warn'
+        ? 'badge--warn'
+        : status === 'error'
+          ? 'badge--danger'
+          : 'badge--status';
+  return <span className={`badge ${cls}`}>{STATUS_LABELS[status] ?? status}</span>;
+}
+
+function ReportView({ report }: { report: DiagnosticsReport }) {
+  return (
+    <div className="diag-report">
+      <div className="diag-report__summary">
+        <span className="badge badge--ok">{report.ok} успешно</span>
+        <span className="badge badge--warn">{report.warnings} предупреждений</span>
+        <span className="badge badge--danger">{report.errors} ошибок</span>
+        <span className="muted">
+          Проверено: {new Date(report.checkedAt).toLocaleString('ru-RU')}
+        </span>
+      </div>
+      <div className="diag-report__items">
+        {report.items.map((item, i) => (
+          <div key={i} className="diag-item">
+            <div className="diag-item__status">{statusBadge(item.status)}</div>
+            <div className="diag-item__name">{item.name}</div>
+            <div className="diag-item__detail muted">{item.detail}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
 
 export default function DiagnosticsPage() {
   const [instances, setInstances] = useState<Instance[]>([]);
-  const [selectedId, setSelectedId] = useState('');
+  const [instanceId, setInstanceId] = useState('');
+  const [worlds, setWorlds] = useState<WorldInfo[]>([]);
+  const [worldKey, setWorldKey] = useState(''); // "instanceId/world"
+
+  const [sysReport, setSysReport] = useState<DiagnosticsReport | null>(null);
+  const [sysRunning, setSysRunning] = useState(false);
+
+  const [verify, setVerify] = useState<VerifyReport | null>(null);
+  const [verifyRunning, setVerifyRunning] = useState(false);
   const [diag, setDiag] = useState<GameDiagnostics | null>(null);
   const [install, setInstall] = useState<InstallState | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [mods, setMods] = useState<InstalledMod[] | null>(null);
   const [logTail, setLogTail] = useState(false);
+
+  const [worldReport, setWorldReport] = useState<DiagnosticsReport | null>(null);
+  const [worldRunning, setWorldRunning] = useState(false);
 
   useEffect(() => {
     api
       .listInstances()
       .then((list) => {
         setInstances(list);
-        if (list.length > 0) setSelectedId(list[0].id);
+        if (list.length > 0) setInstanceId(list[0].id);
       })
       .catch((err) => toastError(String(err)));
+    api
+      .listWorlds()
+      .then(setWorlds)
+      .catch(() => setWorlds([]));
   }, []);
 
-  const refresh = useCallback(() => {
-    if (!selectedId) return;
-    setLoading(true);
-    api
-      .gameDiagnostics(selectedId)
-      .then(setDiag)
-      .catch((err) => toastError(String(err)));
-    api
-      .installStatusForInstance(selectedId)
-      .then(setInstall)
-      .catch(() => setInstall(null));
-    setLoading(false);
-  }, [selectedId]);
+  const selected = instances.find((i) => i.id === instanceId) ?? null;
 
-  useEffect(refresh, [refresh]);
+  // Duplicate mod detection for the selected instance (client-side, honest:
+  // only exact title/modId/fileName duplicates are reported).
+  const modDuplicates = useMemo(() => {
+    if (!mods) return [];
+    const seen = new Map<string, string[]>();
+    for (const m of mods) {
+      const keys = [m.modId, m.title].filter(Boolean) as string[];
+      for (const k of keys) {
+        const norm = k.toLowerCase();
+        seen.set(norm, [...(seen.get(norm) ?? []), m.fileName]);
+      }
+    }
+    return [...seen.entries()].filter(([, files]) => files.length > 1);
+  }, [mods]);
 
-  const selected = instances.find((i) => i.id === selectedId) ?? null;
+  // Declared-dependency check: mod ids required by enabled jars vs. mod ids
+  // actually present (and enabled). Version ranges inside `depends` are not
+  // evaluated — only presence is verified, and the UI says so.
+  const modDeps = useMemo(() => {
+    if (!mods) return { missing: [] as string[], disabled: [] as string[] };
+    const byId = new Map<string, InstalledMod>();
+    for (const m of mods) {
+      if (m.modId) byId.set(m.modId.toLowerCase(), m);
+    }
+    const missing = new Set<string>();
+    const disabled = new Set<string>();
+    for (const m of mods) {
+      if (!m.enabled) continue;
+      for (const dep of m.depends ?? []) {
+        const norm = dep.toLowerCase();
+        const target = byId.get(norm);
+        if (!target) missing.add(dep);
+        else if (!target.enabled) disabled.add(`${dep} (есть, но отключён: ${target.fileName})`);
+      }
+    }
+    return { missing: [...missing], disabled: [...disabled] };
+  }, [mods]);
+
+  const refreshInstance = useCallback(() => {
+    if (!instanceId) return;
+    api.gameDiagnostics(instanceId).then(setDiag).catch(() => {});
+    api.installStatusForInstance(instanceId).then(setInstall).catch(() => setInstall(null));
+    api.listInstanceMods(instanceId).then(setMods).catch(() => setMods(null));
+  }, [instanceId]);
+
+  useEffect(refreshInstance, [refreshInstance]);
+
+  const runSystem = async () => {
+    setSysRunning(true);
+    try {
+      setSysReport(await api.runSystemDiagnostics());
+    } catch (err) {
+      toastError(String(err));
+    } finally {
+      setSysRunning(false);
+    }
+  };
+
+  const runVerify = async () => {
+    if (!instanceId) return;
+    setVerifyRunning(true);
+    try {
+      setVerify(await api.verifyInstance(instanceId));
+    } catch (err) {
+      toastError(String(err));
+    } finally {
+      setVerifyRunning(false);
+    }
+  };
+
+  const runWorldCheck = async () => {
+    const [iid, world] = worldKey.split('/');
+    if (!iid || !world) return;
+    setWorldRunning(true);
+    try {
+      setWorldReport(await api.checkWorld(iid, world));
+    } catch (err) {
+      toastError(String(err));
+    } finally {
+      setWorldRunning(false);
+    }
+  };
+
+  const saveReport = async (report: DiagnosticsReport, label: string) => {
+    try {
+      const path = await api.saveDiagnosticsReport(report);
+      toastOk(`Отчёт сохранён: ${path}`);
+    } catch (err) {
+      toastError(`${label}: ${String(err)}`);
+    }
+  };
+
+  const selectedWorld = worldKey ? worlds.find((w) => `${w.instance_id}/${w.world}` === worldKey) : null;
 
   return (
-    <div className="page">
+    <div className="page page--wide">
       <header className="page-header">
         <div>
           <h1>Диагностика</h1>
-          <p>Состояние игры, логи, crash-отчёты и статус установок по профилям.</p>
+          <p>
+            Центр проверки состояния NextCraft: лаунчер, система, конфигурации,
+            моды и миры. Все проверки безопасны — файлы не изменяются.
+          </p>
         </div>
         <div className="page-header__actions">
-          {selected && (
-            <>
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={() => api.openGameLog(selected.id).catch((e) => toastError(String(e)))}
-              >
-                Открыть лог
-              </button>
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={() => api.openInstanceFolder(selected.id).catch((e) => toastError(String(e)))}
-              >
-                Папка профиля
-              </button>
-              {diag?.latest_crash_report && (
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={() => api.openCrashReport(selected.id).catch((e) => toastError(String(e)))}
-                >
-                  Crash report
-                </button>
-              )}
-            </>
-          )}
+          <button
+            type="button"
+            className="button button--primary button--lg diag-run-btn"
+            onClick={runSystem}
+            disabled={sysRunning}
+          >
+            {sysRunning ? 'Проверка…' : 'Проверить систему'}
+          </button>
         </div>
       </header>
 
-      {instances.length === 0 ? (
-        <div className="notice">Профилей пока нет — создайте профиль, чтобы видеть диагностику.</div>
-      ) : (
-        <>
-          <div className="install-actions" style={{ marginBottom: '18px' }}>
-            <select
-              className="select"
-              style={{ maxWidth: '380px' }}
-              value={selectedId}
-              onChange={(e) => setSelectedId(e.target.value)}
-            >
-              {instances.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name} — {i.minecraft_version ?? 'engine'}
-                  {i.loader_type ? ` · ${i.loader_type}` : ''}
-                </option>
-              ))}
-            </select>
-            <button type="button" className="button button--ghost button--sm" onClick={refresh} disabled={loading}>
-              {loading ? 'Обновление…' : 'Обновить'}
-            </button>
-          </div>
-
-          {selected && (
+      {/* ---------------- System report ---------------- */}
+      <section className="section-card">
+        <header className="section-card__header">
+          <h3>Система и лаунчер</h3>
+          <p>Целостность файлов лаунчера, структура data-директорий, Java, Engine.</p>
+        </header>
+        <div className="section-card__body">
+          {!sysReport && !sysRunning && (
+            <p className="muted">Нажмите «Проверить систему», чтобы запустить проверки.</p>
+          )}
+          {sysRunning && <p className="muted">Выполняются проверки…</p>}
+          {sysReport && (
             <>
-              <div className="stat-grid">
-                <div className="stat-card">
-                  <div className="stat-card__label">Статус игры</div>
-                  <div className="stat-card__value">
-                    {diag?.running ? (
-                      <span className="badge badge--running">Запущена · PID {diag.pid}</span>
-                    ) : diag?.state ? (
-                      <span className="badge badge--status">{diag.state}</span>
-                    ) : (
-                      '—'
-                    )}
-                  </div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-card__label">Код выхода</div>
-                  <div className="stat-card__value mono">{diag?.exit_code ?? '—'}</div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-card__label">Папка игры</div>
-                  <div className="stat-card__value mono" style={{ fontSize: '0.72rem' }}>
-                    {diag?.game_dir ?? '—'}
-                  </div>
-                </div>
-                <div className="stat-card">
-                  <div className="stat-card__label">Crash-отчёты</div>
-                  <div className="stat-card__value">
-                    {diag ? diag.crash_reports.length : '—'}
-                    {diag?.latest_crash_report && (
-                      <div className="mono muted" style={{ fontSize: '0.7rem', marginTop: 4 }}>
-                        {diag.latest_crash_report}
-                      </div>
-                    )}
-                  </div>
-                </div>
+              <ReportView report={sysReport} />
+              <div className="install-actions" style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={runSystem}
+                  disabled={sysRunning}
+                >
+                  Повторить
+                </button>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={() => saveReport(sysReport, 'Системный отчёт')}
+                >
+                  Сохранить отчёт
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* ---------------- Instance checks ---------------- */}
+      <section className="section-card">
+        <header className="section-card__header">
+          <h3>Игровая конфигурация</h3>
+          <p>Файлы Minecraft, загрузчик, моды и состояние запуска.</p>
+        </header>
+        <div className="section-card__body">
+          {instances.length === 0 ? (
+            <p className="muted">Конфигураций пока нет — создавать нечего проверять.</p>
+          ) : (
+            <>
+              <div className="install-actions" style={{ marginBottom: 14 }}>
+                <select
+                  className="select"
+                  style={{ maxWidth: '380px' }}
+                  value={instanceId}
+                  onChange={(e) => {
+                    setInstanceId(e.target.value);
+                    setVerify(null);
+                    setWorldReport(null);
+                    setWorldKey('');
+                  }}
+                >
+                  {instances.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.name} — {i.minecraft_version ?? 'engine'}
+                      {i.loader_type ? ` · ${i.loader_type}` : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="button button--ghost button--sm"
+                  onClick={refreshInstance}
+                >
+                  Обновить состояние
+                </button>
+                {selected && selected.game_type === 'minecraft_original' && (
+                  <button
+                    type="button"
+                    className="button button--primary button--sm"
+                    onClick={runVerify}
+                    disabled={verifyRunning}
+                  >
+                    {verifyRunning ? 'Проверка файлов…' : 'Проверить целостность файлов'}
+                  </button>
+                )}
               </div>
 
-              {install && (
-                <section className="section-card" style={{ marginBottom: '16px' }}>
-                  <header className="section-card__header">
-                    <h3>Установка / загрузки</h3>
-                    <p>
-                      {install.stage} · {install.status}
-                      {install.error ? ` · ${install.error}` : ''}
-                    </p>
-                  </header>
-                  <div className="section-card__body">
-                    <div className="install-progress">
+              {selected && (
+                <>
+                  <div className="stat-grid">
+                    <div className="stat-card">
+                      <div className="stat-card__label">Статус игры</div>
+                      <div className="stat-card__value">
+                        {diag?.running ? (
+                          <span className="badge badge--running">Запущена · PID {diag.pid}</span>
+                        ) : diag?.state ? (
+                          <span className="badge badge--status">{diag.state}</span>
+                        ) : (
+                          '—'
+                        )}
+                      </div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-card__label">Код выхода</div>
+                      <div className="stat-card__value mono">{diag?.exit_code ?? '—'}</div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-card__label">Модов в папке</div>
+                      <div className="stat-card__value">
+                        {mods === null ? '—' : mods.length}
+                        {modDuplicates.length > 0 && (
+                          <span className="badge badge--warn" style={{ marginLeft: 8 }}>
+                            {modDuplicates.length} дублей
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-card__label">Crash-отчёты</div>
+                      <div className="stat-card__value">
+                        {diag ? diag.crash_reports.length : '—'}
+                        {diag?.latest_crash_report && (
+                          <div className="mono muted" style={{ fontSize: '0.7rem', marginTop: 4 }}>
+                            {diag.latest_crash_report}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {verify && (
+                    <div className="notice" style={{ marginTop: 12 }}>
+                      Целостность файлов: проверено {verify.checked}, отсутствует{' '}
+                      {verify.missing}, повреждено {verify.corrupt} —{' '}
+                      {verify.ok ? 'всё в порядке' : 'найдены проблемы'}.
+                      {verify.ok === false && (
+                        <div className="muted" style={{ marginTop: 6 }}>
+                          Восстановление: переустановите компоненты через карточку
+                          конфигурации — пользовательские данные (миры, моды) не затрагиваются.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {(modDeps.missing.length > 0 || modDeps.disabled.length > 0) && (
+                    <div className="notice notice--warn" style={{ marginTop: 12 }}>
+                      {modDeps.missing.length > 0 && (
+                        <>
+                          <strong>Отсутствующие зависимости:</strong>
+                          {modDeps.missing.map((d) => (
+                            <div key={d} className="mono" style={{ fontSize: '0.78rem' }}>
+                              {d}
+                            </div>
+                          ))}
+                        </>
+                      )}
+                      {modDeps.disabled.length > 0 && (
+                        <>
+                          <strong>Отключённые зависимости:</strong>
+                          {modDeps.disabled.map((d) => (
+                            <div key={d} className="mono" style={{ fontSize: '0.78rem' }}>
+                              {d}
+                            </div>
+                          ))}
+                        </>
+                      )}
+                      <div className="muted" style={{ marginTop: 6 }}>
+                        Проверяется только наличие mod id — диапазоны версий и
+                        конфликты внутри игры определяются по логу Minecraft.
+                      </div>
+                    </div>
+                  )}
+
+                  {modDuplicates.length > 0 && (
+                    <div className="notice notice--warn" style={{ marginTop: 12 }}>
+                      <strong>Возможные дубликаты модов:</strong>
+                      {modDuplicates.map(([key, files]) => (
+                        <div key={key} className="mono" style={{ fontSize: '0.78rem' }}>
+                          {key}: {files.join(', ')}
+                        </div>
+                      ))}
+                      <div className="muted" style={{ marginTop: 6 }}>
+                        Дубликаты определяются по метаданным jar (mod id / название).
+                        Конфликты внутри игры видны только в логе.
+                      </div>
+                    </div>
+                  )}
+
+                  {install && (
+                    <div className="install-progress" style={{ marginTop: 12 }}>
                       <div className="install-progress__bar">
                         <div
                           className="install-progress__fill"
@@ -156,44 +409,132 @@ export default function DiagnosticsPage() {
                         />
                       </div>
                       <div className="install-progress__meta mono">
-                        <span>{install.current}</span>
+                        <span>{install.stage}</span>
                         <span>
                           {install.done}/{install.total} · {Math.round(install.percent)}%
                         </span>
                       </div>
+                      {install.error && <p className="notice notice--error">{install.error}</p>}
                     </div>
-                  </div>
-                </section>
-              )}
+                  )}
 
-              <section className="section-card">
-                <header className="section-card__header">
-                  <h3>Хвост лога</h3>
-                  <p className="mono" style={{ wordBreak: 'break-all' }}>
-                    {diag?.log_path ?? 'лог не найден'}
-                  </p>
-                </header>
-                <div className="section-card__body">
-                  {diag && diag.log_tail.length > 0 ? (
-                    <>
+                  <div className="install-actions" style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={() => api.openGameLog(selected.id).catch((e) => toastError(String(e)))}
+                    >
+                      Открыть лог
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={() => api.openInstanceFolder(selected.id).catch((e) => toastError(String(e)))}
+                    >
+                      Папка конфигурации
+                    </button>
+                    {diag?.latest_crash_report && (
+                      <button
+                        type="button"
+                        className="button button--ghost button--sm"
+                        onClick={() => api.openCrashReport(selected.id).catch((e) => toastError(String(e)))}
+                      >
+                        Crash report
+                      </button>
+                    )}
+                  </div>
+
+                  {diag && diag.log_tail.length > 0 && (
+                    <div style={{ marginTop: 10 }}>
                       <button
                         type="button"
                         className="button button--ghost button--sm"
                         onClick={() => setLogTail((v) => !v)}
                       >
-                        {logTail ? 'Скрыть лог' : `Показать лог (${diag.log_tail.length} строк)`}
+                        {logTail ? 'Скрыть лог' : `Показать хвост лога (${diag.log_tail.length} строк)`}
                       </button>
                       {logTail && <pre className="log-tail">{diag.log_tail.join('\n')}</pre>}
-                    </>
-                  ) : (
-                    <p className="muted">Лог пуст или игра ещё не запускалась.</p>
+                    </div>
                   )}
-                </div>
-              </section>
+                </>
+              )}
             </>
           )}
-        </>
-      )}
+        </div>
+      </section>
+
+      {/* ---------------- World check ---------------- */}
+      <section className="section-card">
+        <header className="section-card__header">
+          <h3>Проверка мира</h3>
+          <p>
+            Структурная проверка: level.dat, region-файлы, playerdata, статистика.
+            Проверка не изменяет файлы мира. Глубокая проверка чанков внутри
+            region-файлов недоступна без распаковки — о ней честно сообщается.
+          </p>
+        </header>
+        <div className="section-card__body">
+          {worlds.length === 0 ? (
+            <p className="muted">Миров пока нет.</p>
+          ) : (
+            <>
+              <div className="install-actions" style={{ marginBottom: 14 }}>
+                <select
+                  className="select"
+                  style={{ maxWidth: '380px' }}
+                  value={worldKey}
+                  onChange={(e) => {
+                    setWorldKey(e.target.value);
+                    setWorldReport(null);
+                  }}
+                >
+                  <option value="">— выберите мир —</option>
+                  {worlds.map((w) => (
+                    <option key={`${w.instance_id}/${w.world}`} value={`${w.instance_id}/${w.world}`}>
+                      {w.display_name} — {w.profile_name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="button button--primary button--sm"
+                  onClick={runWorldCheck}
+                  disabled={worldRunning || !worldKey}
+                >
+                  {worldRunning ? 'Проверка…' : 'Проверить мир'}
+                </button>
+              </div>
+              {selectedWorld && (
+                <p className="muted" style={{ marginBottom: 10 }}>
+                  Папка: <span className="mono">{selectedWorld.path}</span>
+                </p>
+              )}
+              {worldReport && (
+                <>
+                  <ReportView report={worldReport} />
+                  <div className="install-actions" style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={runWorldCheck}
+                      disabled={worldRunning}
+                    >
+                      Повторить
+                    </button>
+                    <button
+                      type="button"
+                      className="button button--ghost button--sm"
+                      onClick={() => saveReport(worldReport, 'Отчёт по миру')}
+                    >
+                      Сохранить отчёт
+                    </button>
+                  </div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </section>
     </div>
   );
 }

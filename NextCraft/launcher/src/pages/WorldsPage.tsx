@@ -4,10 +4,12 @@ import Modal from '../components/Modal';
 import { toastError, toastOk } from '../components/Toast';
 import {
   backupWorld,
+  checkWorld,
   deleteWorld,
   deleteWorldBackup,
   gameStatus,
   launchGame,
+  listEngineWorlds,
   listInstances,
   listWorlds,
   openWorldFolder,
@@ -16,7 +18,7 @@ import {
   worldBackups,
   worldCover,
 } from '../api';
-import type { Instance, WorldBackup, WorldInfo } from '../types';
+import type { DiagnosticsReport, EngineWorld, Instance, WorldBackup, WorldInfo } from '../types';
 
 // ---------------------------------------------------------------------------
 // Formatting helpers
@@ -43,6 +45,20 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${minutes} мин`;
 }
 
+function formatEngineDate(raw: string): string {
+  if (raw.startsWith('unix:')) {
+    const secs = Number(raw.slice(5));
+    if (Number.isFinite(secs) && secs > 0) {
+      return new Date(secs * 1000).toLocaleDateString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+    }
+  }
+  return formatDate(raw);
+}
+
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -67,22 +83,38 @@ const LOADER_LABELS: Record<string, string> = {
 // ---------------------------------------------------------------------------
 
 interface Props {
-  onNavigate: (view: 'manage' | 'profiles', instance?: Instance | null) => void;
+  onNavigate: (view: 'manage' | 'profiles' | 'engine', instance?: Instance | null) => void;
 }
+
+type WorldKind = 'all' | 'vanilla' | 'modded' | 'engine';
+
+const KIND_TABS: { id: WorldKind; label: string }[] = [
+  { id: 'all', label: 'Все миры' },
+  { id: 'vanilla', label: 'Vanilla' },
+  { id: 'modded', label: 'Modded' },
+  { id: 'engine', label: 'NextCraft Engine' },
+];
 
 export default function WorldsPage({ onNavigate }: Props) {
   const [worlds, setWorlds] = useState<WorldInfo[] | null>(null);
+  const [engineWorlds, setEngineWorlds] = useState<EngineWorld[]>([]);
   const [instances, setInstances] = useState<Map<string, Instance>>(new Map());
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
+  const [kind, setKind] = useState<WorldKind>('all');
   const [detail, setDetail] = useState<WorldInfo | null>(null);
   const [covers, setCovers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [list, inst] = await Promise.all([listWorlds(), listInstances()]);
+      const [list, inst, engWorlds] = await Promise.all([
+        listWorlds(),
+        listInstances(),
+        listEngineWorlds().catch(() => [] as EngineWorld[]),
+      ]);
       setWorlds(list);
+      setEngineWorlds(engWorlds);
       setInstances(new Map(inst.map((i) => [i.id, i])));
       // Probe running state for instances that own worlds.
       const ids = [...new Set(list.map((w) => w.instance_id))];
@@ -121,7 +153,14 @@ export default function WorldsPage({ onNavigate }: Props) {
   }, [refresh]);
 
   const filtered = useMemo(() => {
-    const list = worlds ?? [];
+    let list = worlds ?? [];
+    if (kind === 'vanilla') {
+      list = list.filter((w) => !w.loader_type || w.loader_type === 'vanilla');
+    } else if (kind === 'modded') {
+      list = list.filter((w) => w.loader_type === 'fabric' || w.loader_type === 'neoforge');
+    } else if (kind === 'engine') {
+      list = [];
+    }
     const q = filter.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -130,7 +169,14 @@ export default function WorldsPage({ onNavigate }: Props) {
         w.profile_name.toLowerCase().includes(q) ||
         (w.minecraft_version ?? '').includes(q),
     );
-  }, [worlds, filter]);
+  }, [worlds, filter, kind]);
+
+  const filteredEngineWorlds = useMemo(() => {
+    if (kind !== 'all' && kind !== 'engine') return [];
+    const q = filter.trim().toLowerCase();
+    if (!q) return engineWorlds;
+    return engineWorlds.filter((w) => w.name.toLowerCase().includes(q));
+  }, [engineWorlds, filter, kind]);
 
   const key = (w: WorldInfo) => `${w.instance_id}/${w.world}`;
 
@@ -191,17 +237,17 @@ export default function WorldsPage({ onNavigate }: Props) {
     <div className="page page--wide">
       <header className="page-header">
         <div>
-          <h1>Мои миры</h1>
+          <h1>Библиотека миров</h1>
           <p>
-            Сохранения всех профилей Minecraft. Размеры измеряются реальным
-            сканированием папок.
+            Единая библиотека сохранений: Vanilla, Modded и NextCraft Engine.
+            У каждого мира видно, в какой конфигурации и каким движком он запускается.
           </p>
         </div>
         <div className="page-header__actions">
           <input
             className="input"
             style={{ width: '220px' }}
-            placeholder="Поиск мира или профиля…"
+            placeholder="Поиск мира или конфигурации…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -211,34 +257,79 @@ export default function WorldsPage({ onNavigate }: Props) {
         </div>
       </header>
 
+      <div className="tabs" role="tablist" style={{ marginBottom: 16 }}>
+        {KIND_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={kind === t.id}
+            className={`tab ${kind === t.id ? 'tab--active' : ''}`}
+            onClick={() => setKind(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
       {worlds === null ? (
         <div className="grid-skel">
           {[0, 1, 2].map((i) => (
             <div key={i} className="skeleton" style={{ height: '150px' }} />
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && filteredEngineWorlds.length === 0 ? (
         <div className="empty">
           <div className="empty__title">
-            {worlds.length === 0 ? 'Миров пока нет' : 'Ничего не найдено'}
+            {worlds.length === 0 && engineWorlds.length === 0
+              ? 'Миров пока нет'
+              : 'Ничего не найдено'}
           </div>
           <div className="empty__text">
-            {worlds.length === 0
-              ? 'Запустите Minecraft и создайте мир — он появится здесь автоматически.'
-              : 'Попробуйте изменить поисковый запрос.'}
+            {worlds.length === 0 && engineWorlds.length === 0
+              ? 'Запустите Minecraft или NextCraft Engine и создайте мир — он появится здесь автоматически.'
+              : 'Попробуйте изменить фильтр или поисковый запрос.'}
           </div>
-          {worlds.length === 0 && (
+          {worlds.length === 0 && engineWorlds.length === 0 && (
             <button
               type="button"
               className="button button--primary"
               onClick={() => onNavigate('profiles')}
             >
-              К профилям
+              К конфигурациям
             </button>
           )}
         </div>
       ) : (
         <div className="world-grid">
+          {filteredEngineWorlds.map((w) => (
+            <article key={`engine/${w.name}`} className="world-card world-card--engine">
+              <div className="world-card__cover world-card__cover--engine">
+                <span className="world-card__cover-glyph">◆</span>
+                <span className="badge badge--engine world-card__running">Engine</span>
+              </div>
+              <div className="world-card__body">
+                <div className="world-card__title">{w.name}</div>
+                <div className="world-card__meta">
+                  NextCraft Engine · seed {w.seed}
+                </div>
+                <div className="world-card__stats">
+                  <span title="Размер мира">{formatBytes(w.sizeBytes ?? 0)}</span>
+                  <span title="Сохранённых чанков">{w.savedChunks} чанков</span>
+                  <span title="Создан">{formatEngineDate(w.createdAt)}</span>
+                </div>
+                <div className="world-card__actions">
+                  <button
+                    type="button"
+                    className="button button--primary button--sm"
+                    onClick={() => onNavigate('engine')}
+                  >
+                    <IconPlay size={13} /> Открыть Engine
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
           {filtered.map((w) => {
             const k = key(w);
             const running = runningIds.has(w.instance_id);
@@ -380,6 +471,19 @@ function WorldDetailModal({
 }: DetailProps) {
   const [backups, setBackups] = useState<WorldBackup[] | null>(null);
   const [backupBusy, setBackupBusy] = useState<string | null>(null);
+  const [check, setCheck] = useState<DiagnosticsReport | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  const runCheck = async () => {
+    setChecking(true);
+    try {
+      setCheck(await checkWorld(world.instance_id, world.world));
+    } catch (err) {
+      toastError(String(err));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const loadBackups = useCallback(() => {
     worldBackups(world.instance_id, world.world)
@@ -434,7 +538,7 @@ function WorldDetailModal({
       <div className="detail">
         <div className="detail__grid">
           <div>
-            <div className="detail__label">Профиль</div>
+            <div className="detail__label">Конфигурация</div>
             <div>{world.profile_name}</div>
           </div>
           <div>
@@ -488,6 +592,54 @@ function WorldDetailModal({
             </div>
           ))}
         </div>
+
+        <h3 className="detail__h">Проверка мира</h3>
+        {!check && (
+          <button
+            type="button"
+            className="button button--ghost button--sm"
+            onClick={runCheck}
+            disabled={checking}
+          >
+            {checking ? 'Проверка…' : 'Проверить целостность'}
+          </button>
+        )}
+        {check && (
+          <div className="diag-report" style={{ marginTop: 8 }}>
+            <div className="diag-report__summary">
+              <span className="badge badge--ok">{check.ok} ok</span>
+              <span className="badge badge--warn">{check.warnings} предупр.</span>
+              <span className="badge badge--danger">{check.errors} ошибок</span>
+            </div>
+            <div className="diag-report__items">
+              {check.items.map((item, i) => (
+                <div key={i} className="diag-item">
+                  <div className="diag-item__status">
+                    <span
+                      className={`badge ${
+                        item.status === 'ok'
+                          ? 'badge--ok'
+                          : item.status === 'warn'
+                            ? 'badge--warn'
+                            : item.status === 'error'
+                              ? 'badge--danger'
+                              : 'badge--status'
+                      }`}
+                    >
+                      {item.status}
+                    </span>
+                  </div>
+                  <div className="diag-item__name">{item.name}</div>
+                  <div className="diag-item__detail muted">{item.detail}</div>
+                </div>
+              ))}
+            </div>
+            <p className="muted" style={{ marginTop: 8, fontSize: '0.75rem' }}>
+              Проверка структурная: level.dat, region-файлы, playerdata, stats.
+              Содержимое чанков не распаковывается.
+            </p>
+          </div>
+        )}
 
         <h3 className="detail__h">Резервные копии</h3>
         {backups === null ? (
@@ -554,7 +706,7 @@ function WorldDetailModal({
           </button>
           {instance && (
             <button type="button" className="button button--ghost" onClick={onOpenProfile}>
-              Профиль: {instance.name}
+              Конфигурация: {instance.name}
             </button>
           )}
           <button

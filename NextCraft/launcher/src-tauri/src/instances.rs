@@ -43,6 +43,14 @@ pub struct JavaSettings {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MemorySettings {
     pub memory_mb: u32,
+    /// "manual" uses `memory_mb`; "auto" lets the launcher pick a safe value
+    /// from detected system RAM at launch time.
+    #[serde(default = "default_memory_mode")]
+    pub mode: String,
+}
+
+fn default_memory_mode() -> String {
+    "manual".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -539,6 +547,7 @@ impl InstanceStore {
             java_settings,
             memory_settings: MemorySettings {
                 memory_mb: DEFAULT_MEMORY_MB,
+                mode: default_memory_mode(),
             },
             engine_settings,
             created_at: timestamp.clone(),
@@ -833,7 +842,7 @@ mod tests {
             .update_settings(UpdateInstanceSettingsInput {
                 id: original.id.clone(),
                 patch: UpdateSettingsPatch {
-                    memory_settings: Some(MemorySettings { memory_mb: 8192 }),
+                    memory_settings: Some(MemorySettings { memory_mb: 8192, mode: "manual".to_string() }),
                     ..Default::default()
                 },
             })

@@ -61,6 +61,9 @@ pub struct ModrinthVersion {
     pub dependencies: Vec<ModrinthDependency>,
     #[serde(default)]
     pub date_published: Option<String>,
+    /// Release notes shown on the Modrinth version page, when provided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -79,6 +82,12 @@ pub struct ModrinthProject {
     pub categories: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+    /// Gallery image URLs from the project page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gallery: Vec<String>,
+    /// Follower count (Modrinth "follows").
+    #[serde(default)]
+    pub followers: u64,
     #[serde(default)]
     pub game_versions: Vec<String>,
     #[serde(default)]
@@ -195,6 +204,20 @@ fn project_from_value(value: &Value) -> Option<ModrinthProject> {
             .get("source_url")
             .and_then(Value::as_str)
             .map(str::to_string),
+        gallery: value
+            .get("gallery")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|g| g.get("url").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        followers: value
+            .get("followers")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         game_versions: str_array("game_versions"),
         loaders: str_array("loaders"),
     })
@@ -268,6 +291,10 @@ fn version_from_value(value: &Value) -> Option<ModrinthVersion> {
         dependencies,
         date_published: value
             .get("date_published")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        changelog: value
+            .get("changelog")
             .and_then(Value::as_str)
             .map(str::to_string),
     })
@@ -512,4 +539,164 @@ mod tests {
         assert_eq!(version.files[0].hashes.as_ref().unwrap().sha512.as_deref(), Some("bb"));
         assert_eq!(version.dependencies[0].dependency_type, "required");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Stage L16 — standalone catalog (no instance/profile required)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct CatalogQuery {
+    pub query: String,
+    pub minecraft_version: Option<String>,
+    pub loader: Option<String>,
+    pub category: Option<String>,
+    pub sort: String,
+    pub limit: u32,
+    pub offset: u32,
+}
+
+/// Searches the public Modrinth catalog. Every filter is optional — the
+/// catalog works with zero installed configurations.
+pub fn catalog_search(agent: &Agent, q: &CatalogQuery) -> Result<ModrinthSearchResult, String> {
+    let mut facet_groups: Vec<Value> = vec![json!(["project_type:mod"])];
+    if let Some(v) = q.minecraft_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        facet_groups.push(json!([format!("versions:{v}")]));
+    }
+    if let Some(l) = q.loader.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        facet_groups.push(json!([format!("categories:{l}")]));
+    }
+    if let Some(c) = q.category.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        facet_groups.push(json!([format!("categories:{c}")]));
+    }
+    let facets_enc = Value::Array(facet_groups).to_string();
+    // Modrinth sort indexes: relevance, downloads, follows, newest, updated.
+    let index = match q.sort.as_str() {
+        "downloads" => "downloads",
+        "follows" => "follows",
+        "newest" => "newest",
+        "updated" => "updated",
+        _ => "relevance",
+    };
+    let url = format!(
+        "{API_BASE}/search?query={}&facets={}&index={}&limit={}&offset={}",
+        urlencoding(&q.query),
+        urlencoding(&facets_enc),
+        index,
+        q.limit.min(50),
+        q.offset
+    );
+    let value = get_json(agent, &url)?;
+    let hits_raw = value
+        .get("hits")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let ids: Vec<String> = hits_raw
+        .iter()
+        .filter_map(|hit| hit.get("project_id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    let mut enriched: std::collections::HashMap<String, (Vec<String>, Vec<String>)> =
+        std::collections::HashMap::new();
+    if !ids.is_empty() {
+        let ids_json = Value::Array(ids.iter().map(|id| json!(id)).collect()).to_string();
+        let projects_url = format!("{API_BASE}/projects?ids={}", urlencoding(&ids_json));
+        if let Ok(projects) = get_json(agent, &projects_url) {
+            if let Some(list) = projects.as_array() {
+                for project in list {
+                    if let Some(id) = project.get("id").and_then(Value::as_str) {
+                        let str_array = |key: &str| -> Vec<String> {
+                            project
+                                .get(key)
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        };
+                        enriched.insert(
+                            id.to_string(),
+                            (str_array("game_versions"), str_array("loaders")),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hits = Vec::new();
+    for hit in &hits_raw {
+        let Some(project_id) = hit.get("project_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let (game_versions, loaders) = enriched
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default();
+        hits.push(ModrinthSearchHit {
+            project_id: project_id.to_string(),
+            title: hit
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            description: hit
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            slug: hit
+                .get("slug")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            author: hit
+                .get("author")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            downloads: hit
+                .get("downloads")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            icon_url: hit
+                .get("icon_url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            categories: hit
+                .get("categories")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            game_versions,
+            loaders,
+        });
+    }
+
+    Ok(ModrinthSearchResult {
+        hits,
+        total_hits: value.get("total_hits").and_then(Value::as_u64).unwrap_or(0),
+        offset: q.offset,
+        limit: q.limit.min(50),
+    })
+}
+
+/// All versions of a project, newest first, without compatibility filters —
+/// used by the project detail page.
+pub fn project_all_versions(agent: &Agent, project_id: &str) -> Result<Vec<ModrinthVersion>, String> {
+    let url = format!("{API_BASE}/project/{}/version", urlencoding(project_id));
+    let value = get_json(agent, &url)?;
+    let versions = value
+        .as_array()
+        .ok_or_else(|| "unexpected Modrinth versions response".to_string())?;
+    Ok(versions.iter().filter_map(version_from_value).collect())
 }

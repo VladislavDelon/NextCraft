@@ -178,8 +178,14 @@ impl InstallManager {
         self.mc_root().join("java")
     }
 
+    /// Root of the active user's private data (falls back to shared root
+    /// before a user is selected).
+    fn user_root(&self) -> PathBuf {
+        crate::users::active_user_root().unwrap_or_else(|_| self.inner.data_root.clone())
+    }
+
     fn instances_dir(&self) -> PathBuf {
-        self.inner.data_root.join("instances")
+        self.user_root().join("instances")
     }
 
     fn update_state(&self, job_id: &str, update: impl FnOnce(&mut InstallState)) {
@@ -1474,7 +1480,7 @@ impl InstallManager {
         let mut per_file: HashMap<String, u64> = HashMap::new();
         let installed = crate::mods::download_resolved(
             &client,
-            &self.inner.data_root,
+            &self.user_root(),
             &instance,
             &resolved,
             &*cancel,
@@ -1497,7 +1503,7 @@ impl InstallManager {
             state.current = "Updating mod index".to_string();
             state.done = installed.len();
         });
-        crate::mods::record_installed(&self.inner.data_root, instance_id, &installed)?;
+        crate::mods::record_installed(&self.user_root(), instance_id, &installed)?;
 
         let mut summary = format!("Installed {} mod file(s)", installed.len());
         if !resolved.warnings.is_empty() {
@@ -1518,7 +1524,7 @@ impl InstallManager {
         let store = InstanceStore::new(self.instances_dir());
         let instance = store.get(instance_id)?;
         // plan_install validates compatibility up front.
-        let _plan = crate::modpacks::plan_install(&self.inner.data_root, &instance, modpack_id)?;
+        let _plan = crate::modpacks::plan_install(&self.user_root(), &instance, modpack_id)?;
 
         {
             let active_instances = self.inner.active_instances.lock().expect("active instances lock");
@@ -1529,7 +1535,7 @@ impl InstallManager {
 
         let job_id = Uuid::new_v4().to_string();
         let version_key = format!("modpack-{modpack_id}");
-        let pack_name = crate::modpacks::get_modpack(&self.inner.data_root, modpack_id)?
+        let pack_name = crate::modpacks::get_modpack(&self.user_root(), modpack_id)?
             .name;
         let state = InstallState::new(&job_id, instance_id, &pack_name);
         self.register_job(&job_id, state, Some(instance_id), &version_key);
@@ -1561,7 +1567,7 @@ impl InstallManager {
         let client = build_agent(300);
         let store = InstanceStore::new(self.instances_dir());
         let instance = store.get(instance_id)?;
-        let plan = crate::modpacks::plan_install(&self.inner.data_root, &instance, modpack_id)?;
+        let plan = crate::modpacks::plan_install(&self.user_root(), &instance, modpack_id)?;
         self.update_state(job_id, |state| {
             state.stage = "download".to_string();
             state.total = plan.files.len();
@@ -1577,7 +1583,7 @@ impl InstallManager {
         let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
         let installed = crate::modpacks::install_files(
             &client,
-            &self.inner.data_root,
+            &self.user_root(),
             &store,
             &instance,
             &plan,
@@ -1592,7 +1598,7 @@ impl InstallManager {
             },
         )?;
         let overrides = crate::modpacks::install_overrides(
-            &self.inner.data_root,
+            &self.user_root(),
             &store,
             &instance,
             modpack_id,

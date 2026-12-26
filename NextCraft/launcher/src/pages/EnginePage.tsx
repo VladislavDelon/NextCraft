@@ -6,6 +6,7 @@ import {
   deleteEngineWorld,
   engineGameStatus,
   engineStatus,
+  gameStats,
   launchEngineWorld,
   listEngineWorlds,
   openEngineLog,
@@ -16,7 +17,39 @@ import type {
   EngineGameStatus,
   EngineStatus,
   EngineWorld,
+  GameStats,
 } from '../types';
+
+function formatBytes(bytes?: number): string {
+  if (!bytes) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB'];
+  let v = bytes / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u += 1;
+  }
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[u]}`;
+}
+
+function formatPlay(seconds?: number): string {
+  if (!seconds) return '—';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  return h > 0 ? `${h} ч ${m} мин` : `${m} мин`;
+}
+
+function formatCreated(raw?: string): string {
+  if (!raw) return '—';
+  const secs = raw.startsWith('unix:') ? Number(raw.slice(5)) : NaN;
+  if (!Number.isFinite(secs) || secs <= 0) return raw;
+  return new Date(secs * 1000).toLocaleDateString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
 
 const RENDER_DISTANCES = [4, 6, 8, 10, 12, 16];
 const BACKENDS = [
@@ -29,6 +62,7 @@ const BACKENDS = [
 export default function EnginePage() {
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [worlds, setWorlds] = useState<EngineWorld[]>([]);
+  const [stats, setStats] = useState<GameStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -68,6 +102,7 @@ export default function EnginePage() {
 
   useEffect(() => {
     engineStatus().then(setStatus).catch(() => setStatus(null));
+    gameStats().then(setStats).catch(() => setStats(null));
     refresh();
   }, [refresh]);
 
@@ -316,8 +351,15 @@ export default function EnginePage() {
                   </div>
                 </div>
                 <div className="instance-card__meta mono">
-                  {world.savedChunks} сохранённых чанков
+                  {formatBytes(world.sizeBytes)} · {world.savedChunks} чанков ·
+                  создан {formatCreated(world.createdAt)}
                   {world.hasPlayerState ? ' · позиция игрока сохранена' : ''}
+                </div>
+                <div className="instance-card__meta">
+                  Время игры (все сессии):{' '}
+                  {formatPlay(
+                    stats?.by_ref.find((r: { ref_id: string; play_seconds: number }) => r.ref_id === world.name)?.play_seconds,
+                  )}
                 </div>
                 <div className="instance-card__actions">
                   {isRunning ? (

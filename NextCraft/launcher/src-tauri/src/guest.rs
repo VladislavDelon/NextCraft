@@ -20,7 +20,12 @@ pub struct GuestProfile {
 }
 
 fn guest_file() -> Result<PathBuf, String> {
-    Ok(paths::data_root()?.join("guest.json"))
+    // The guest display name belongs to the active user — each account can
+    // have its own in-game name.
+    match crate::users::active_user_root() {
+        Ok(root) => Ok(root.join("guest.json")),
+        Err(_) => Ok(paths::data_root()?.join("guest.json")),
+    }
 }
 
 fn unix_now() -> String {

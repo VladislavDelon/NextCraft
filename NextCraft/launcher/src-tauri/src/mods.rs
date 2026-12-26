@@ -52,6 +52,10 @@ pub struct InstalledMod {
     pub loader: String,
     pub mod_id: Option<String>,
     pub authors: Vec<String>,
+    /// Mod ids this jar declares as required dependencies (best effort,
+    /// parsed from fabric.mod.json `depends` / mods.toml `dependencies`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends: Vec<String>,
     pub source: Option<ModSource>,
     pub metadata_error: Option<String>,
 }
@@ -87,6 +91,7 @@ struct JarMetadata {
     mod_id: Option<String>,
     loader: String,
     authors: Vec<String>,
+    depends: Vec<String>,
 }
 
 fn instance_dir(data_root: &Path, instance_id: &str) -> Result<PathBuf, String> {
@@ -153,6 +158,11 @@ fn parse_fabric_metadata(json_text: &str) -> Option<JarMetadata> {
                 .collect()
         })
         .unwrap_or_default();
+    let depends = value
+        .get("depends")
+        .and_then(serde_json::Value::as_object)
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
     Some(JarMetadata {
         title: value.get("name").and_then(serde_json::Value::as_str).map(str::to_string),
         version: value
@@ -162,6 +172,7 @@ fn parse_fabric_metadata(json_text: &str) -> Option<JarMetadata> {
         mod_id: value.get("id").and_then(serde_json::Value::as_str).map(str::to_string),
         loader: "fabric".to_string(),
         authors,
+        depends,
     })
 }
 
@@ -170,12 +181,24 @@ fn parse_mods_toml(toml_text: &str) -> Option<JarMetadata> {
     let mods = value.get("mods")?.as_array()?;
     let first = mods.first()?;
     let get = |key: &str| first.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    // NeoForge/Forge mods.toml: top-level `dependencies` array with modId.
+    let depends = value
+        .get("dependencies")
+        .and_then(toml::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|dep| dep.get("modId").and_then(|v| v.as_str()).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     Some(JarMetadata {
         title: get("displayName").or_else(|| get("modId")),
         version: get("version"),
         mod_id: get("modId"),
         loader: "neoforge".to_string(),
         authors: Vec::new(),
+        depends,
     })
 }
 
@@ -210,6 +233,7 @@ fn jar_metadata(jar: &Path) -> Result<JarMetadata, String> {
         mod_id: None,
         loader: "unknown".to_string(),
         authors: Vec::new(),
+        depends: Vec::new(),
     })
 }
 
@@ -245,6 +269,7 @@ pub fn list_mods(data_root: &Path, instance: &Instance) -> Result<Vec<InstalledM
                     mod_id: None,
                     loader: "unknown".to_string(),
                     authors: Vec::new(),
+                    depends: Vec::new(),
                 },
                 Some(error),
             ),
@@ -260,6 +285,7 @@ pub fn list_mods(data_root: &Path, instance: &Instance) -> Result<Vec<InstalledM
             loader: meta.loader,
             mod_id: meta.mod_id,
             authors: meta.authors,
+            depends: meta.depends,
             source: index.mods.get(&jar_name).cloned(),
             metadata_error: meta_error,
         });
@@ -756,6 +782,7 @@ mod tests {
             files: vec![],
             dependencies: vec![],
             date_published: None,
+            changelog: None,
         };
         record_mod_source(&root, &instance.id, "indexed.jar", &version, "proj1", Some("sodium".into()))
             .unwrap();

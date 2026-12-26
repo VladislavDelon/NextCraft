@@ -214,14 +214,14 @@ export default function HomePage({ onNavigate }: Props) {
       <header className="page-header">
         <div>
           <h1>Главная</h1>
-          <p>Ваши игры NextCraft — выберите профиль и запускайте.</p>
+          <p>Ваши игры NextCraft — выберите конфигурацию и запускайте.</p>
         </div>
         <div className="page-header__actions">
           <button type="button" className="button button--ghost" onClick={() => onNavigate('settings')}>
             Настройки
           </button>
           <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
-            Новый профиль
+            Новая конфигурация
           </button>
         </div>
       </header>
@@ -278,7 +278,7 @@ export default function HomePage({ onNavigate }: Props) {
                   style={{ width: 'auto', minWidth: '180px' }}
                   value={hero.id}
                   onChange={(e) => setHeroId(e.target.value)}
-                  aria-label="Выбрать профиль"
+                  aria-label="Выбрать конфигурацию"
                 >
                   {mcInstances.map((i) => (
                     <option key={i.id} value={i.id}>
@@ -321,7 +321,7 @@ export default function HomePage({ onNavigate }: Props) {
         <section className="hero">
           <div className="hero__game">
             <div className="hero__tag">Начало работы</div>
-            <h2 className="hero__title">Создайте первый профиль</h2>
+            <h2 className="hero__title">Создайте первую конфигурацию</h2>
             <p className="hero__subtitle">
               Vanilla, Fabric или NeoForge — или запустите NextCraft Engine без авторизации.
             </p>
@@ -329,7 +329,7 @@ export default function HomePage({ onNavigate }: Props) {
           <div className="hero__actions">
             <button type="button" className="button button--primary hero__play" onClick={() => onNavigate('new')}>
               <IconPlay size={15} />
-              Новый профиль
+              Новая конфигурация
             </button>
             <button type="button" className="button button--ghost" onClick={() => onNavigate('engine')}>
               NextCraft Engine
@@ -371,7 +371,7 @@ export default function HomePage({ onNavigate }: Props) {
         </button>
         <div className="stat-card">
           <div className="stat-card__value">{mcInstances.length}</div>
-          <div className="stat-card__label">Профилей Minecraft</div>
+          <div className="stat-card__label">Конфигураций Minecraft</div>
         </div>
         <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('worlds')}>
           <div className="stat-card__value">{mcWorlds.length}</div>

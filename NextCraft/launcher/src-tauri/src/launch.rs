@@ -275,6 +275,7 @@ fn profile_id_for(instance: &Instance) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 pub fn build_launch_plan(
     data_root: &Path,
+    instances_root: &Path,
     instance: &Instance,
     version: &Value,
     java: &Path,
@@ -301,8 +302,7 @@ pub fn build_launch_plan(
     let assets_dir = data_root.join("assets");
     let version_dir = data_root.join("versions").join(&profile_id);
     let natives_dir = data_root.join("natives").join(&mc_version);
-    let game_dir = data_root
-        .join("instances")
+    let game_dir = instances_root
         .join(&instance.id)
         .join(&instance.game_directory);
 
@@ -431,8 +431,25 @@ impl LaunchManager {
     /// Minecraft launch belonging to that instance's game directory; foreign
     /// Java processes are never adopted or killed.
     fn restore_processes(&self) {
-        let instances_dir = self.instances_dir();
-        let Ok(entries) = fs::read_dir(&instances_dir) else {
+        // Scan every user's instances dir plus the legacy shared one — at
+        // startup no user session is selected yet, and a game may belong to
+        // any account that used this data directory.
+        let mut dirs: Vec<PathBuf> = crate::users::all_user_roots()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|root| root.join("instances"))
+            .collect();
+        let legacy = self.inner.data_root.join("instances");
+        if legacy.is_dir() {
+            dirs.push(legacy);
+        }
+        for instances_dir in dirs {
+            self.adopt_from_instances_dir(&instances_dir);
+        }
+    }
+
+    fn adopt_from_instances_dir(&self, instances_dir: &Path) {
+        let Ok(entries) = fs::read_dir(instances_dir) else {
             return;
         };
         for entry in entries.flatten() {
@@ -470,7 +487,7 @@ impl LaunchManager {
                         .lock()
                         .expect("processes lock")
                         .insert(instance_id.clone(), Arc::clone(&slot));
-                    watch_process(Arc::clone(&slot), self.inner.data_root.clone());
+                    watch_process(Arc::clone(&slot), self.user_root());
                 }
                 Some(_) => {
                     // PID was reused by an unrelated process: drop the record,
@@ -497,8 +514,14 @@ impl LaunchManager {
         self.mc_root().join("java")
     }
 
+    /// Root of the currently active NextCraft user's private data.
+    /// Falls back to the shared data root before any user is selected.
+    fn user_root(&self) -> PathBuf {
+        crate::users::active_user_root().unwrap_or_else(|_| self.inner.data_root.clone())
+    }
+
     fn instances_dir(&self) -> PathBuf {
-        self.inner.data_root.join("instances")
+        self.user_root().join("instances")
     }
 
     fn spawn_tracked(
@@ -544,13 +567,13 @@ impl LaunchManager {
             state_path: self.state_path(instance_id),
         }));
         self.persist_process(instance_id, pid, &plan.cwd);
-        crate::sessions::record_start(&self.inner.data_root, "minecraft", instance_id, pid);
+        crate::sessions::record_start(&self.user_root(), "minecraft", instance_id, pid);
         self.inner
             .processes
             .lock()
             .expect("processes lock")
             .insert(instance_id.to_string(), Arc::clone(&slot));
-        watch_process(Arc::clone(&slot), self.inner.data_root.clone());
+        watch_process(Arc::clone(&slot), self.user_root());
 
         Ok(LaunchInfo {
             instance_id: instance_id.to_string(),
@@ -756,10 +779,15 @@ impl LaunchManager {
         self.check_installed(&instance, &mc_version, &profile_id, &version_json)?;
         self.ensure_natives(&version_json, &mc_version)?;
         let java = self.resolve_java(&instance, &version_json)?;
-        let memory_mb = instance.memory_settings.memory_mb.clamp(512, 65536);
+        let memory_mb = if instance.memory_settings.mode == "auto" {
+            crate::system::recommended_memory_mb(&crate::system::detect())
+        } else {
+            instance.memory_settings.memory_mb.clamp(512, 65536)
+        };
 
         let mut plan = build_launch_plan(
             &self.inner.data_root,
+            &self.instances_dir(),
             &instance,
             &version_json,
             &java,
@@ -1187,7 +1215,7 @@ pub(crate) fn spawn_for_test(
         .lock()
         .expect("processes lock")
         .insert(instance_id.to_string(), Arc::clone(&slot));
-    watch_process(slot, manager.inner.data_root.clone());
+    watch_process(slot, manager.user_root());
     Ok(pid)
 }
 
@@ -1302,6 +1330,7 @@ mod tests {
 
         let plan = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &version,
             &java,
@@ -1352,6 +1381,7 @@ mod tests {
             .unwrap();
         let err = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &engine,
             &version_json(),
             Path::new("java"),
@@ -1373,6 +1403,7 @@ mod tests {
             .unwrap();
         build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &neoforge,
             &version_json(),
             Path::new("java"),
@@ -1392,6 +1423,7 @@ mod tests {
             .unwrap();
         build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &fabric,
             &version_json(),
             Path::new("java"),
@@ -1414,6 +1446,7 @@ mod tests {
             .push(json!("--bogus ${no_such_key}"));
         let err = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &version,
             Path::new("java"),
@@ -1514,6 +1547,7 @@ mod tests {
         let instance = original_instance(&store, "RealPlan");
         let plan = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &version,
             Path::new("java"),
@@ -1538,10 +1572,11 @@ mod tests {
         let data_root = temp.path().to_path_buf();
         let store = InstanceStore::new(data_root.join("instances"));
         let mut instance = original_instance(&store, "Mem");
-        instance.memory_settings = MemorySettings { memory_mb: 0 };
+        instance.memory_settings = MemorySettings { memory_mb: 0, mode: "manual".to_string() };
         let version = version_json();
         let plan = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &version,
             Path::new("java"),
@@ -1773,6 +1808,7 @@ mod tests {
         let merged = neoforge_merged_json();
         let plan = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &merged,
             Path::new("java"),
@@ -1835,6 +1871,7 @@ mod tests {
         );
         let plan = build_launch_plan(
             &data_root,
+            &data_root.join("instances"),
             &instance,
             &merged,
             Path::new("java"),

@@ -1,18 +1,37 @@
 import { useEffect, useState } from 'react';
 import AppLayout from './layouts/AppLayout';
+import UserGate from './components/UserGate';
+import Logo from './components/Logo';
 import HomePage from './pages/HomePage';
 import InstancesPage from './pages/InstancesPage';
-import ModdedPage from './pages/ModdedPage';
+import ModsPage from './pages/ModsPage';
+import ModpacksPage from './pages/ModpacksPage';
 import NewInstancePage from './pages/NewInstancePage';
 import ManageInstancePage from './pages/ManageInstancePage';
 import SettingsPage from './pages/SettingsPage';
 import JavaPage from './pages/JavaPage';
 import DiagnosticsPage from './pages/DiagnosticsPage';
+import PerformancePage from './pages/PerformancePage';
 import EnginePage from './pages/EnginePage';
 import WorldsPage from './pages/WorldsPage';
 import StatsPage from './pages/StatsPage';
-import { authStatus, getAppInfo, getDataDir, guestProfile } from './api';
-import type { AppInfo, AuthStatus, DataDirInfo, GuestProfile, Instance, View } from './types';
+import UsersPage from './pages/UsersPage';
+import {
+  authStatus,
+  currentLocalUser,
+  getAppInfo,
+  getDataDir,
+  guestProfile,
+} from './api';
+import type {
+  AppInfo,
+  AuthStatus,
+  DataDirInfo,
+  GuestProfile,
+  Instance,
+  UserInfo,
+  View,
+} from './types';
 
 export default function App() {
   const [view, setView] = useState<View>('home');
@@ -22,6 +41,8 @@ export default function App() {
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [guest, setGuest] = useState<GuestProfile | null>(null);
   const [backendError, setBackendError] = useState<string | undefined>();
+  const [localUser, setLocalUser] = useState<UserInfo | null>(null);
+  const [gateReady, setGateReady] = useState(false);
 
   const refreshAuth = () => {
     authStatus().then(setAuth).catch(() => setAuth(null));
@@ -44,20 +65,25 @@ export default function App() {
       .catch((error) => {
         if (alive) setBackendError(String(error));
       });
-    authStatus()
-      .then((status) => {
-        if (alive) setAuth(status);
+    currentLocalUser()
+      .then((user) => {
+        if (alive) setLocalUser(user);
       })
-      .catch(() => {});
-    guestProfile()
-      .then((profile) => {
-        if (alive) setGuest(profile);
-      })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setGateReady(true);
+      });
     return () => {
       alive = false;
     };
   }, []);
+
+  // Microsoft/game auth is orthogonal to local NextCraft accounts.
+  useEffect(() => {
+    if (!localUser) return;
+    refreshAuth();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localUser?.id]);
 
   const refreshDataDir = () => {
     getDataDir()
@@ -72,7 +98,27 @@ export default function App() {
     }
   };
 
-  const signedIn = auth?.phase === 'signed_in' && auth.profile !== null;
+  if (!gateReady) {
+    return (
+      <div className="gate gate--splash">
+        <div className="gate__brand">
+          <Logo />
+        </div>
+        <p className="muted">Загрузка…</p>
+      </div>
+    );
+  }
+
+  if (!localUser) {
+    return (
+      <UserGate
+        onAuthenticated={(user) => {
+          setLocalUser(user);
+          setView('home');
+        }}
+      />
+    );
+  }
 
   return (
     <AppLayout
@@ -80,37 +126,52 @@ export default function App() {
       onNavigate={navigate}
       appInfo={appInfo}
       backendError={backendError}
-      accountLabel={signedIn ? `Microsoft: ${auth?.profile?.name ?? ''}` : `Гость: ${guest?.name ?? 'Player'}`}
-      accountIsGuest={!signedIn}
+      accountLabel={localUser.username}
+      accountIsGuest={localUser.isGuest}
     >
-      {view === 'home' && <HomePage onNavigate={navigate} />}
-      {view === 'profiles' && <InstancesPage onNavigate={navigate} preset="all" />}
-      {view === 'vanilla' && <InstancesPage onNavigate={navigate} preset="vanilla" />}
-      {view === 'modded' && <ModdedPage onNavigate={navigate} />}
-      {view === 'engine' && <EnginePage />}
-      {view === 'worlds' && <WorldsPage onNavigate={navigate} />}
-      {view === 'stats' && <StatsPage />}
-      {view === 'new' && <NewInstancePage onBack={() => navigate('profiles')} />}
-      {view === 'manage' && (
-        <ManageInstancePage
-          instance={selected}
-          onBack={() => navigate('profiles')}
-          onOpenCatalog={() => navigate('modded')}
-          onOpenEngine={() => navigate('engine')}
-        />
-      )}
-      {view === 'java' && <JavaPage />}
-      {view === 'diagnostics' && <DiagnosticsPage />}
-      {view === 'settings' && (
-        <SettingsPage
-          dataDir={dataDir}
-          onDataDirChanged={refreshDataDir}
-          guest={guest}
-          onGuestChanged={setGuest}
-          auth={auth}
-          onAuthChanged={refreshAuth}
-        />
-      )}
+      {/* Remount all pages when the active local user changes so every
+          list/settings view reloads the new user's isolated data. */}
+      <div key={localUser.id} className="user-scope">
+        {view === 'home' && <HomePage onNavigate={navigate} />}
+        {view === 'profiles' && <InstancesPage onNavigate={navigate} preset="all" />}
+        {view === 'vanilla' && <InstancesPage onNavigate={navigate} preset="vanilla" />}
+        {view === 'modded' && <InstancesPage onNavigate={navigate} preset="modded" />}
+        {view === 'catalog' && <ModsPage onNavigate={navigate} />}
+        {view === 'packs' && (
+          <ModpacksPage
+            onInstanceCreated={() => navigate('profiles')}
+          />
+        )}
+        {view === 'engine' && <EnginePage />}
+        {view === 'worlds' && <WorldsPage onNavigate={navigate} />}
+        {view === 'stats' && <StatsPage />}
+        {view === 'perf' && <PerformancePage />}
+        {view === 'new' && <NewInstancePage onBack={() => navigate('profiles')} />}
+        {view === 'manage' && (
+          <ManageInstancePage
+            instance={selected}
+            onBack={() => navigate('profiles')}
+            onOpenCatalog={() => navigate('catalog')}
+            onOpenEngine={() => navigate('engine')}
+          />
+        )}
+        {view === 'java' && <JavaPage />}
+        {view === 'diagnostics' && <DiagnosticsPage />}
+        {view === 'users' && (
+          <UsersPage current={localUser} onUserChanged={setLocalUser} />
+        )}
+        {view === 'settings' && (
+          <SettingsPage
+            dataDir={dataDir}
+            onDataDirChanged={refreshDataDir}
+            guest={guest}
+            onGuestChanged={setGuest}
+            auth={auth}
+            onAuthChanged={refreshAuth}
+            onNavigate={(v) => navigate(v)}
+          />
+        )}
+      </div>
     </AppLayout>
   );
 }

@@ -124,11 +124,11 @@ export default function NewInstancePage({ onBack }: Props) {
     <div className="page page--narrow">
       <header className="page-header">
         <div>
-          <h1>Новый профиль</h1>
-          <p className="muted">Создание изолированного игрового профиля. Установка файлов — на следующих этапах.</p>
+          <h1>Новая конфигурация</h1>
+          <p className="muted">Создание изолированной игровой конфигурации. Установка файлов — на следующих этапах.</p>
         </div>
         <button type="button" className="button button--ghost" onClick={onBack}>
-          ← К профилям
+          ← К конфигурациям
         </button>
       </header>
 
@@ -147,7 +147,7 @@ export default function NewInstancePage({ onBack }: Props) {
       <div className="panel form">
         {step === 1 && (
           <div className="field">
-            <label htmlFor="instance-name">Название профиля</label>
+            <label htmlFor="instance-name">Название конфигурации</label>
             <input
               id="instance-name"
               className="input"
@@ -176,7 +176,7 @@ export default function NewInstancePage({ onBack }: Props) {
               onClick={() => setGameType('nextcraft_engine')}
             >
               <strong>NextCraft Engine</strong>
-              <span>Профиль собственного движка. Миры создаются и запускаются в разделе «NextCraft Engine» без авторизации.</span>
+              <span>Конфигурация собственного движка. Миры создаются и запускаются в разделе «NextCraft Engine» без авторизации.</span>
               <em className="badge badge--engine">Без авторизации</em>
             </button>
           </div>
@@ -261,7 +261,7 @@ export default function NewInstancePage({ onBack }: Props) {
           <div className="notice">
             <strong>NextCraft Engine — гостевой режим.</strong>
             <p className="muted" style={{ margin: '8px 0 0' }}>
-              Профиль движка создаётся без Java и без Microsoft-авторизации. Игровые миры
+              Конфигурация движка создаётся без Java и без Microsoft-авторизации. Игровые миры
               (название, seed, дальность прорисовки, backend) настраиваются при запуске
               в разделе «NextCraft Engine».
             </p>
@@ -342,7 +342,7 @@ export default function NewInstancePage({ onBack }: Props) {
               onClick={handleCreate}
               disabled={creating}
             >
-              {creating ? 'Создание…' : 'Создать профиль'}
+              {creating ? 'Создание…' : 'Создать конфигурацию'}
             </button>
           )}
         </div>

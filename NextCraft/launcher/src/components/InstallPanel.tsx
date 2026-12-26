@@ -326,7 +326,7 @@ export default function InstallPanel({ instance, onInstanceUpdated }: Props) {
             onClick={handleSaveJava}
             disabled={javaBusy || !selectedJava}
           >
-            {javaBusy ? 'Сохранение…' : 'Сохранить Java для профиля'}
+            {javaBusy ? 'Сохранение…' : 'Сохранить Java для конфигурации'}
           </button>
           {!hasCompatible && (
             <button

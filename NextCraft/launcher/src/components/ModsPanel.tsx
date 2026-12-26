@@ -59,7 +59,7 @@ export default function ModsPanel({ instance, onOpenCatalog }: Props) {
   if (isVanilla) {
     return (
       <div className="notice">
-        Vanilla-профиль не поддерживает моды. Создайте профиль с NeoForge или Fabric, чтобы управлять модами.
+        Vanilla-конфигурация не поддерживает моды. Создайте конфигурацию с NeoForge или Fabric, чтобы управлять модами.
       </div>
     );
   }
@@ -68,7 +68,7 @@ export default function ModsPanel({ instance, onOpenCatalog }: Props) {
     <div className="settings-list">
       <div className="install-actions">
         <span className="muted">
-          Профиль: {loaderLabel} · папка {instance.game_directory}/mods
+          Конфигурация: {loaderLabel} · папка {instance.game_directory}/mods
         </span>
         <button type="button" className="button button--ghost button--sm" onClick={() => api.openModsFolder(instance.id).catch((e) => setError(String(e)))}>
           Открыть папку mods

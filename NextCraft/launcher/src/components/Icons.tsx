@@ -126,3 +126,42 @@ export const IconTrash = (p: IconProps) => (
     <path d="M10 11v6M14 11v6" />
   </Svg>
 );
+
+export const IconSpark = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3v4M12 17v4M3 12h4M17 12h4" />
+    <path d="m6.5 6.5 2 2M15.5 15.5l2 2M17.5 6.5l-2 2M8.5 15.5l-2 2" />
+    <circle cx="12" cy="12" r="2.5" />
+  </Svg>
+);
+
+export const IconPackage = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M21 8 12 3 3 8v8l9 5 9-5V8Z" />
+    <path d="m3 8 9 5 9-5" />
+    <path d="M12 13v8" />
+    <path d="M7.5 5.8 16.5 10.2" />
+  </Svg>
+);
+
+export const IconGauge = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 15l4-6" />
+    <path d="M20.2 17a9 9 0 1 0-16.4 0" />
+    <circle cx="12" cy="14" r="1.6" fill="currentColor" stroke="none" />
+  </Svg>
+);
+
+export const IconUser = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M4 21c0-4 3.5-6.5 8-6.5s8 2.5 8 6.5" />
+  </Svg>
+);
+
+export const IconShield = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 3 5 6v5c0 5 3 8.5 7 10 4-1.5 7-5 7-10V6l-7-3Z" />
+    <path d="m9 12 2 2 4-4" />
+  </Svg>
+);

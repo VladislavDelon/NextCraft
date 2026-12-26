@@ -116,14 +116,14 @@ export default function StatsPage() {
       )}
 
       <section className="panel">
-        <h2 className="panel__title">По профилям и мирам движка</h2>
+        <h2 className="panel__title">По конфигурациям и мирам движка</h2>
         {stats.by_ref.length === 0 ? (
           <div className="muted">Пока нет данных — запустите игру через лаунчер.</div>
         ) : (
           <table className="table">
             <thead>
               <tr>
-                <th>Профиль / мир</th>
+                <th>Конфигурация / мир</th>
                 <th>Сессий</th>
                 <th>Время игры</th>
                 <th>Последний запуск</th>
@@ -158,7 +158,7 @@ export default function StatsPage() {
                 <th>Завершение</th>
                 <th>Длительность</th>
                 <th>Тип</th>
-                <th>Профиль / мир</th>
+                <th>Конфигурация / мир</th>
                 <th>PID</th>
                 <th>Код выхода</th>
               </tr>

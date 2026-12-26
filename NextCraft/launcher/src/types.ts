@@ -3,12 +3,16 @@ export type View =
   | 'profiles'
   | 'vanilla'
   | 'modded'
+  | 'catalog'
+  | 'packs'
   | 'engine'
   | 'worlds'
   | 'stats'
+  | 'perf'
   | 'settings'
   | 'java'
   | 'diagnostics'
+  | 'users'
   | 'new'
   | 'manage';
 
@@ -22,6 +26,8 @@ export interface JavaSettings {
 
 export interface MemorySettings {
   memory_mb: number;
+  /** "auto" — launcher picks a safe value; "manual" — use memory_mb. */
+  mode?: 'auto' | 'manual' | string;
 }
 
 export interface EngineSettings {
@@ -228,6 +234,7 @@ export interface InstalledMod {
   loader: string;
   modId: string | null;
   authors: string[];
+  depends?: string[];
   source: ModSource | null;
   metadataError: string | null;
 }
@@ -275,6 +282,7 @@ export interface ModrinthVersion {
   files: ModrinthFile[];
   dependencies: ModrinthDependency[];
   datePublished: string | null;
+  changelog?: string | null;
 }
 
 export interface ModrinthProject {
@@ -288,6 +296,8 @@ export interface ModrinthProject {
   downloads: number;
   categories: string[];
   sourceUrl: string | null;
+  gallery?: string[];
+  followers?: number;
   gameVersions: string[];
   loaders: string[];
 }
@@ -352,6 +362,7 @@ export interface EngineWorld {
   backend: string | null;
   savedChunks: number;
   hasPlayerState: boolean;
+  sizeBytes?: number;
 }
 
 export interface EngineStatus {
@@ -469,4 +480,57 @@ export interface DataUsageEntry {
 export interface DataUsage {
   total_bytes: number;
   entries: DataUsageEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// Stage L16 — local users, system info, diagnostics
+// ---------------------------------------------------------------------------
+
+export interface UserInfo {
+  id: string;
+  username: string;
+  isGuest: boolean;
+  createdAt: string;
+}
+
+export interface SystemInfo {
+  os: string;
+  osVersion: string;
+  arch: string;
+  totalRamBytes: number;
+  availableRamBytes: number;
+  cpuCores: number;
+  logicalCpus: number;
+}
+
+export interface CheckItem {
+  name: string;
+  /** "ok" | "warn" | "error" | "info" | "skip" */
+  status: string;
+  detail: string;
+}
+
+export interface DiagnosticsReport {
+  checkedAt: string;
+  ok: number;
+  warnings: number;
+  errors: number;
+  items: CheckItem[];
+}
+
+export interface ResolvedModFile {
+  version: ModrinthVersion;
+  file: ModrinthFile;
+  projectId: string;
+  requiredBy: string[];
+}
+
+export interface DependencyWarning {
+  projectId: string;
+  message: string;
+}
+
+export interface ResolvedInstall {
+  files: ResolvedModFile[];
+  warnings: DependencyWarning[];
 }

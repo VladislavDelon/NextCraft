@@ -4,6 +4,7 @@ mod auth;
 mod backups;
 mod branding;
 mod commands;
+mod diagnostics;
 mod download;
 mod engine;
 mod fabric;
@@ -19,6 +20,8 @@ mod mods;
 mod neoforge;
 mod paths;
 mod sessions;
+mod system;
+mod users;
 mod worlds;
 
 fn main() {
@@ -140,6 +143,26 @@ fn main() {
             commands::open_world_folder,
             commands::game_stats,
             commands::data_usage,
+            commands::list_local_users,
+            commands::needs_user_setup,
+            commands::current_local_user,
+            commands::create_local_user,
+            commands::login_local_user,
+            commands::login_as_guest,
+            commands::logout_local_user,
+            commands::switch_local_user,
+            commands::change_local_password,
+            commands::delete_local_user,
+            commands::system_info,
+            commands::recommended_memory_mb,
+            commands::mod_catalog_search,
+            commands::modrinth_project_versions_all,
+            commands::mod_install_preview,
+            commands::run_system_diagnostics,
+            commands::check_world,
+            commands::save_diagnostics_report,
+            commands::get_user_settings,
+            commands::set_user_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

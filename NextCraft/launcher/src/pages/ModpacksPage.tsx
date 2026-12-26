@@ -209,7 +209,7 @@ export default function ModpacksPage({
     setError(null);
     try {
       const instance = await api.createInstanceFromModpack(detail.id, newProfileName.trim());
-      setNotice(`Профиль «${instance.name}» создан. Установите Minecraft и загрузчик на вкладке «Установка», затем примените сборку.`);
+      setNotice(`Конфигурация «${instance.name}» создана. Установите Minecraft и загрузчик на вкладке «Установка», затем примените сборку.`);
       setNewProfileName('');
       onInstanceCreated?.(instance.id);
       refresh();
@@ -223,8 +223,8 @@ export default function ModpacksPage({
       {!bare && (
       <header className="page-header">
         <div>
-          <h1>Сборки</h1>
-          <p className="muted">Modpacks: создание, импорт/экспорт .mrpack, установка в профили</p>
+          <h1>Модпаки</h1>
+          <p className="muted">Сборки модов: создание, импорт/экспорт .mrpack, установка в конфигурации</p>
         </div>
         <div className="page-header__actions">
           <button type="button" className="button button--ghost" onClick={handleImport}>
@@ -433,15 +433,15 @@ export default function ModpacksPage({
                 </div>
               )}
 
-              <h3>Установка в профиль</h3>
+              <h3>Установка в конфигурацию</h3>
               {compatibleInstances.length === 0 ? (
                 <p className="muted">
-                  Нет совместимых профилей (Minecraft {detail.minecraftVersion} + {LOADER_LABELS[detail.loaderType]}).
+                  Нет совместимых конфигураций (Minecraft {detail.minecraftVersion} + {LOADER_LABELS[detail.loaderType]}).
                 </p>
               ) : (
                 <div className="install-actions">
                   <select className="select" value={installInstanceId} onChange={(e) => setInstallInstanceId(e.target.value)}>
-                    <option value="">Выберите профиль…</option>
+                    <option value="">Выберите конфигурацию…</option>
                     {compatibleInstances.map((i) => (
                       <option key={i.id} value={i.id}>{i.name}</option>
                     ))}
@@ -457,11 +457,11 @@ export default function ModpacksPage({
                 </div>
               )}
 
-              <h3>Создать профиль из сборки</h3>
+              <h3>Создать конфигурацию из сборки</h3>
               <div className="install-actions">
                 <input
                   className="input"
-                  placeholder="Имя нового профиля"
+                  placeholder="Имя новой конфигурации"
                   value={newProfileName}
                   onChange={(e) => setNewProfileName(e.target.value)}
                 />
@@ -471,7 +471,7 @@ export default function ModpacksPage({
                   disabled={!newProfileName.trim()}
                   onClick={handleCreateProfile}
                 >
-                  Создать профиль
+                  Создать конфигурацию
                 </button>
               </div>
             </div>
