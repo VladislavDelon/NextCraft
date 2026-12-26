@@ -281,6 +281,54 @@ select {
   gap: 16px;
 }
 
+.mode-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  text-align: left;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(17, 24, 39, 0.95), rgba(15, 23, 42, 0.95));
+  box-shadow: var(--shadow);
+  cursor: pointer;
+  color: var(--text);
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.mode-card:hover {
+  border-color: rgba(59, 130, 246, 0.35);
+  transform: translateY(-2px);
+}
+
+.mode-card--active {
+  border-color: rgba(59, 130, 246, 0.6);
+}
+
+.mode-card__tag {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+
+.mode-card__title {
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.mode-card__desc {
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
 .instance-card {
   border: 1px solid var(--border);
   border-radius: var(--radius);

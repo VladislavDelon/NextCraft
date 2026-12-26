@@ -13,16 +13,21 @@
     "windows": [
       {
         "title": "NextCraft Launcher",
-        "width": 1280,
-        "height": 800,
+        "width": 1260,
+        "height": 792,
         "minWidth": 1024,
         "minHeight": 640,
         "resizable": true,
-        "fullscreen": false
+        "fullscreen": false,
+        "center": true
       }
     ]
   },
   "bundle": {
-    "active": false
+    "active": true,
+    "targets": ["nsis"],
+    "resources": {
+      "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe"
+    }
   }
 }

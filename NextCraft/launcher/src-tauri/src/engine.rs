@@ -69,8 +69,10 @@ pub fn sanitize_world_name(raw: &str) -> Result<String, String> {
 
 /// Candidate locations for nextcraft-engine.exe, in priority order:
 /// 1. NEXTCRAFT_ENGINE_EXE env override;
-/// 2. portable drop-in: `<data>/engine/bin/nextcraft-engine.exe`;
-/// 3. dev build: `NextCraft/engine/target/release/nextcraft-engine.exe`
+/// 2. bundled/portable drop-in next to the launcher exe:
+///    `<exe_dir>/engine/bin/nextcraft-engine.exe`;
+/// 3. portable data drop-in: `<data>/engine/bin/nextcraft-engine.exe`;
+/// 4. dev build: `NextCraft/engine/target/release/nextcraft-engine.exe`
 ///    (data root lives at NextCraft/launcher/src-tauri/target/<profile>/data,
 ///    so the engine is five levels up from `data`).
 fn exe_candidates() -> Vec<PathBuf> {
@@ -79,6 +81,11 @@ fn exe_candidates() -> Vec<PathBuf> {
         let custom = custom.trim();
         if !custom.is_empty() {
             out.push(PathBuf::from(custom));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join("engine").join("bin").join("nextcraft-engine.exe"));
         }
     }
     if let Ok(root) = engine_root() {
@@ -108,11 +115,16 @@ pub fn resolve_engine_exe() -> Result<PathBuf, String> {
             return Ok(candidate);
         }
     }
-    Err(
-        "nextcraft-engine.exe не найден. Соберите движок (cargo build --release \
-         в NextCraft/engine) или положите exe в data/engine/bin/"
-            .to_string(),
-    )
+    Err(format!(
+        "nextcraft-engine.exe не найден. Проверьте установку NextCraft Launcher \
+         или переустановите его — движок должен лежать в engine/bin рядом с лаунчером.\n\
+         Проверенные пути:\n{}",
+        exe_candidates()
+            .iter()
+            .map(|p| format!("  - {}", p.display()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -137,6 +149,8 @@ pub struct EngineWorldInfo {
 pub struct EngineStatus {
     pub exe_found: bool,
     pub exe_path: Option<String>,
+    /// Все проверенные расположения exe — для диагностики, когда файл не найден.
+    pub searched_paths: Vec<String>,
     pub data_dir: String,
     pub worlds_dir: String,
 }
@@ -330,6 +344,10 @@ pub fn engine_status() -> EngineStatus {
     EngineStatus {
         exe_found: exe.is_some(),
         exe_path: exe.map(|p| p.display().to_string()),
+        searched_paths: exe_candidates()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
         data_dir: engine_root()
             .map(|p| p.display().to_string())
             .unwrap_or_default(),

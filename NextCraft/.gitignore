@@ -1,0 +1,6 @@
+launcher/node_modules/
+launcher/dist/
+launcher/src-tauri/target/
+launcher/src-tauri/gen/
+launcher/src-tauri/engine-bin/
+engine/target/

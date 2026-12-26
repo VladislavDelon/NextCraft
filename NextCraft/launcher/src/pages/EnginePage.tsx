@@ -191,13 +191,23 @@ export default function EnginePage() {
 
       {exeMissing && (
         <div className="notice notice--error">
-          <strong>nextcraft-engine.exe не найден.</strong>
+          <strong>Компонент NextCraft Engine не найден.</strong>
           <p className="muted" style={{ margin: '6px 0 0' }}>
-            Соберите движок: <span className="mono">cargo build --release</span> в{' '}
-            <span className="mono">NextCraft/engine</span>, либо положите exe в{' '}
-            <span className="mono">data/engine/bin/</span>. Проверенные пути:{' '}
-            <span className="mono">{status?.exePath ?? '—'}</span>
+            Движок не был установлен вместе с лаунчером. Переустановите NextCraft
+            Launcher или поместите <span className="mono">nextcraft-engine.exe</span> в{' '}
+            <span className="mono">engine/bin/</span> рядом с лаунчером либо в{' '}
+            <span className="mono">data/engine/bin/</span>.
           </p>
+          {status && status.searchedPaths.length > 0 && (
+            <details style={{ marginTop: '6px' }}>
+              <summary className="muted">Проверенные пути ({status.searchedPaths.length})</summary>
+              <ul className="mono muted" style={{ margin: '6px 0 0', paddingLeft: '1.2rem' }}>
+                {status.searchedPaths.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
       {status?.exeFound && (

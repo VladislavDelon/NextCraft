@@ -345,6 +345,7 @@ export interface EngineWorld {
 export interface EngineStatus {
   exeFound: boolean;
   exePath: string | null;
+  searchedPaths: string[];
   dataDir: string;
   worldsDir: string;
 }

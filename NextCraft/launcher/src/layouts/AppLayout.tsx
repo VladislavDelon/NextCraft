@@ -52,9 +52,7 @@ export default function AppLayout({
           {appInfo ? (
             <div className="sidebar__meta">
               <span>{appInfo.name}</span>
-              <span className="muted">
-                v{appInfo.appVersion} · {appInfo.os}
-              </span>
+              <span>v{appInfo.appVersion}</span>
               {accountLabel && (
                 <span className={`badge ${accountIsGuest ? 'badge--status' : 'badge--ok'}`}>
                   {accountLabel}

@@ -16,9 +16,31 @@ interface Props {
 }
 
 type ModalState = { kind: 'rename' | 'delete'; instance: Instance } | null;
+type ModeFilter = 'all' | Instance['game_type'];
+
+const MODES: {
+  id: Exclude<ModeFilter, 'all'>;
+  title: string;
+  desc: string;
+  tag: string;
+}[] = [
+  {
+    id: 'minecraft_original',
+    title: 'Minecraft Original',
+    desc: 'Классический Minecraft Java Edition: Vanilla, NeoForge, Fabric, моды и сборки.',
+    tag: 'MINECRAFT ORIGINAL',
+  },
+  {
+    id: 'nextcraft_engine',
+    title: 'NextCraft Engine',
+    desc: 'Самостоятельная игра на собственном движке NextCraft — без Java и авторизации.',
+    tag: 'NEXTCRAFT ENGINE',
+  },
+];
 
 export default function InstancesPage({ onNavigate }: Props) {
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [mode, setMode] = useState<ModeFilter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
@@ -123,12 +145,30 @@ export default function InstancesPage({ onNavigate }: Props) {
       {error && <div className="notice notice--error">{error}</div>}
       {notice && <div className="notice notice--ok">{notice}</div>}
 
+      <div className="mode-cards">
+        {MODES.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            className={`mode-card ${mode === m.id ? 'mode-card--active' : ''}`}
+            onClick={() => {
+              setMode(mode === m.id ? 'all' : m.id);
+              if (m.id === 'nextcraft_engine') onNavigate('engine');
+            }}
+          >
+            <span className="mode-card__tag">{m.tag}</span>
+            <span className="mode-card__title">{m.title}</span>
+            <span className="mode-card__desc muted">{m.desc}</span>
+          </button>
+        ))}
+      </div>
+
       {loading ? (
         <EmptyState title="Загрузка сборок…" description="Читаем instance.json из runtime data directory." />
-      ) : instances.length === 0 ? (
+      ) : instances.filter((i) => mode === 'all' || i.game_type === mode).length === 0 ? (
         <EmptyState
-          title="Пока нет ни одной сборки"
-          description="Создайте профиль Minecraft Original или NextCraft Engine. Установка файлов игры появится на следующих этапах."
+          title={mode === 'all' ? 'Пока нет ни одной сборки' : 'В этом режиме сборок нет'}
+          description="Создайте профиль Minecraft Original или откройте раздел NextCraft Engine."
           actionLabel="Создать сборку"
           onAction={() => onNavigate('new')}
           secondaryLabel="Настройки"
@@ -136,7 +176,9 @@ export default function InstancesPage({ onNavigate }: Props) {
         />
       ) : (
         <div className="card-grid">
-          {instances.map((instance) => (
+          {instances
+            .filter((i) => mode === 'all' || i.game_type === mode)
+            .map((instance) => (
             <InstanceCard
               key={instance.id}
               instance={instance}
