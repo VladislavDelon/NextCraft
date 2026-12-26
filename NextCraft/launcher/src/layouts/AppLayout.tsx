@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react';
 import Logo from '../components/Logo';
 import {
+  IconChart,
   IconCoffee,
   IconCube,
   IconEngine,
   IconGear,
+  IconGlobe,
   IconGrid,
   IconHome,
   IconLayers,
@@ -45,6 +47,8 @@ const NAV: NavGroup[] = [
       { id: 'vanilla', label: 'Vanilla', icon: IconCube },
       { id: 'modded', label: 'Modded', icon: IconGrid },
       { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
+      { id: 'worlds', label: 'Мои миры', icon: IconGlobe },
+      { id: 'stats', label: 'Статистика', icon: IconChart },
     ],
   },
   {

@@ -345,6 +345,7 @@ pub fn open_login_page(auth: State<'_, AuthManager>) -> Result<(), String> {
 #[tauri::command]
 pub fn launch_game(
     instance_id: String,
+    world: Option<String>,
     installs: State<'_, InstallManager>,
     launches: State<'_, LaunchManager>,
     auth: State<'_, AuthManager>,
@@ -396,7 +397,7 @@ pub fn launch_game(
             }
         }
     };
-    let info = launches.launch(&instance_id, &session)?;
+    let info = launches.launch(&instance_id, &session, world.as_deref())?;
     info!("launch_game -> pid {} for {}", info.pid, instance_id);
     Ok(info)
 }
@@ -901,4 +902,148 @@ pub fn open_engine_log(world: String) -> Result<String, String> {
     }
     info!("open_engine_log -> {}", path_string);
     Ok(path_string)
+}
+
+// ---------------------------------------------------------------------------
+// Stage L15 — worlds, backups, statistics
+// ---------------------------------------------------------------------------
+
+use crate::{backups, sessions, worlds};
+
+fn world_in_use(launches: &LaunchManager, instance_id: &str) -> bool {
+    launches
+        .status(instance_id)
+        .map(|status| status.running)
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn list_worlds(instance_id: Option<String>) -> Result<Vec<worlds::WorldInfo>, String> {
+    worlds::list_worlds(&data_root()?, instance_id.as_deref())
+}
+
+#[tauri::command]
+pub fn world_cover(instance_id: String, world: String) -> Result<Option<String>, String> {
+    worlds::world_cover(&data_root()?, &instance_id, &world)
+}
+
+#[tauri::command]
+pub fn rename_world(
+    instance_id: String,
+    world: String,
+    name: String,
+) -> Result<String, String> {
+    worlds::rename_world_display(&data_root()?, &instance_id, &world, &name)
+}
+
+#[tauri::command]
+pub fn world_backups(
+    instance_id: String,
+    world: String,
+) -> Result<Vec<worlds::WorldBackup>, String> {
+    backups::list_backups(&data_root()?, &instance_id, &world)
+}
+
+#[tauri::command]
+pub fn backup_world(
+    instance_id: String,
+    world: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<worlds::WorldBackup, String> {
+    if world_in_use(&launches, &instance_id) {
+        return Err("мир используется запущенной игрой — дождитесь завершения".to_string());
+    }
+    backups::create_backup(&data_root()?, &instance_id, &world)
+}
+
+#[tauri::command]
+pub fn restore_world_backup(
+    instance_id: String,
+    world: String,
+    file_name: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    if world_in_use(&launches, &instance_id) {
+        return Err("мир используется запущенной игрой — дождитесь завершения".to_string());
+    }
+    backups::restore_backup(&data_root()?, &instance_id, &world, &file_name)
+}
+
+#[tauri::command]
+pub fn delete_world_backup(
+    instance_id: String,
+    world: String,
+    file_name: String,
+) -> Result<(), String> {
+    backups::delete_backup(&data_root()?, &instance_id, &world, &file_name)
+}
+
+/// Deletes a world. A verified ZIP backup is created first (mandatory —
+/// deletion fails if the backup cannot be created).
+#[tauri::command]
+pub fn delete_world(
+    instance_id: String,
+    world: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<worlds::WorldBackup, String> {
+    if world_in_use(&launches, &instance_id) {
+        return Err("мир используется запущенной игрой — остановите игру сначала".to_string());
+    }
+    let backup = backups::delete_world_with_backup(&data_root()?, &instance_id, &world)?;
+    backup.ok_or_else(|| "backup was not created".to_string())
+}
+
+#[tauri::command]
+pub fn open_world_folder(instance_id: String, world: String) -> Result<String, String> {
+    let dir = worlds::world_dir_for(&data_root()?, &instance_id, &world)?;
+    open_path_in_explorer(&dir)?;
+    Ok(dir.display().to_string())
+}
+
+#[tauri::command]
+pub fn game_stats() -> Result<sessions::GameStats, String> {
+    sessions::collect_stats(&data_root()?)
+}
+
+#[derive(Serialize)]
+pub struct DataUsageEntry {
+    pub name: String,
+    pub bytes: u64,
+}
+
+#[derive(Serialize)]
+pub struct DataUsage {
+    pub total_bytes: u64,
+    pub entries: Vec<DataUsageEntry>,
+}
+
+/// Real on-disk usage of the portable data directory, per top-level folder.
+#[tauri::command]
+pub fn data_usage() -> Result<DataUsage, String> {
+    let root = data_root()?;
+    let mut entries = Vec::new();
+    let mut total = 0u64;
+    if let Ok(read) = std::fs::read_dir(&root) {
+        for entry in read.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let mut bytes = 0u64;
+            for item in walkdir::WalkDir::new(entry.path())
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if item.file_type().is_file() {
+                    bytes += item.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+            total += bytes;
+            entries.push(DataUsageEntry {
+                name: entry.file_name().to_string_lossy().to_string(),
+                bytes,
+            });
+        }
+    }
+    entries.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    Ok(DataUsage { total_bytes: total, entries })
 }

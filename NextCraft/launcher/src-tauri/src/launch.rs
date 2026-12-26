@@ -470,7 +470,7 @@ impl LaunchManager {
                         .lock()
                         .expect("processes lock")
                         .insert(instance_id.clone(), Arc::clone(&slot));
-                    watch_process(Arc::clone(&slot));
+                    watch_process(Arc::clone(&slot), self.inner.data_root.clone());
                 }
                 Some(_) => {
                     // PID was reused by an unrelated process: drop the record,
@@ -544,12 +544,13 @@ impl LaunchManager {
             state_path: self.state_path(instance_id),
         }));
         self.persist_process(instance_id, pid, &plan.cwd);
+        crate::sessions::record_start(&self.inner.data_root, "minecraft", instance_id, pid);
         self.inner
             .processes
             .lock()
             .expect("processes lock")
             .insert(instance_id.to_string(), Arc::clone(&slot));
-        watch_process(Arc::clone(&slot));
+        watch_process(Arc::clone(&slot), self.inner.data_root.clone());
 
         Ok(LaunchInfo {
             instance_id: instance_id.to_string(),
@@ -723,6 +724,7 @@ impl LaunchManager {
         &self,
         instance_id: &str,
         session: &MinecraftSession,
+        quick_play_world: Option<&str>,
     ) -> Result<LaunchInfo, String> {
         let store = InstanceStore::new(self.instances_dir());
         let instance = store.get(instance_id)?;
@@ -756,7 +758,7 @@ impl LaunchManager {
         let java = self.resolve_java(&instance, &version_json)?;
         let memory_mb = instance.memory_settings.memory_mb.clamp(512, 65536);
 
-        let plan = build_launch_plan(
+        let mut plan = build_launch_plan(
             &self.inner.data_root,
             &instance,
             &version_json,
@@ -764,10 +766,19 @@ impl LaunchManager {
             memory_mb,
             session,
         )?;
+        if let Some(world) = quick_play_world.map(str::trim).filter(|w| !w.is_empty()) {
+            plan.args.push("--quickPlaySingleplayer".to_string());
+            plan.args.push(world.to_string());
+        }
         let info = self.spawn_tracked(instance_id, &plan)?;
+        let loader_label = match instance.loader_type {
+            Some(LoaderType::Fabric) => " · Fabric",
+            Some(LoaderType::NeoForge) => " · NeoForge",
+            _ => "",
+        };
         crate::branding::brand_game_window(
             info.pid,
-            &format!("NextCraft — Minecraft {}", mc_version),
+            &format!("NextCraft — Minecraft {}{}", mc_version, loader_label),
         );
         Ok(info)
     }
@@ -1003,7 +1014,7 @@ fn list_crash_reports(game_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-fn watch_process(slot: Arc<Mutex<ProcSlot>>) {
+fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(500));
         let mut guard = slot.lock().expect("slot lock");
@@ -1027,6 +1038,11 @@ fn watch_process(slot: Arc<Mutex<ProcSlot>>) {
         } else {
             guard.state = ProcState::Exited;
         }
+        crate::sessions::record_end(
+            &data_root,
+            guard.pid,
+            guard.exit_code.map(|code| code as i64),
+        );
         let state_path = guard.state_path.clone();
         drop(guard);
         // Clear the persisted PID record so a later launcher start does not
@@ -1171,7 +1187,7 @@ pub(crate) fn spawn_for_test(
         .lock()
         .expect("processes lock")
         .insert(instance_id.to_string(), Arc::clone(&slot));
-    watch_process(slot);
+    watch_process(slot, manager.inner.data_root.clone());
     Ok(pid)
 }
 
@@ -1414,7 +1430,7 @@ mod tests {
         let manager = LaunchManager::new(temp.path().to_path_buf());
         let store = InstanceStore::new(temp.path().join("instances"));
         let instance = original_instance(&store, "Fresh");
-        let err = manager.launch(&instance.id, &session()).unwrap_err();
+        let err = manager.launch(&instance.id, &session(), None).unwrap_err();
         assert!(err.contains("not installed"));
 
         let engine = store
@@ -1426,7 +1442,7 @@ mod tests {
                 loader_version: None,
             })
             .unwrap();
-        let err = manager.launch(&engine.id, &session()).unwrap_err();
+        let err = manager.launch(&engine.id, &session(), None).unwrap_err();
         assert!(err.contains("NextCraft Engine"));
     }
 

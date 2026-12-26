@@ -4,6 +4,8 @@ export type View =
   | 'vanilla'
   | 'modded'
   | 'engine'
+  | 'worlds'
+  | 'stats'
   | 'settings'
   | 'java'
   | 'diagnostics'
@@ -382,4 +384,89 @@ export interface CreateEngineWorldInput {
   seed?: string | null;
   renderDistance?: number | null;
   backend?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Stage L15 — worlds, backups, statistics
+// ---------------------------------------------------------------------------
+
+export interface WorldSize {
+  total_bytes: number;
+  region_bytes: number;
+  playerdata_bytes: number;
+  data_bytes: number;
+  nether_bytes: number;
+  end_bytes: number;
+  other_bytes: number;
+}
+
+export interface WorldInfo {
+  instance_id: string;
+  profile_name: string;
+  game_type: GameType;
+  minecraft_version: string | null;
+  loader_type: string | null;
+  world: string;
+  display_name: string;
+  path: string;
+  size: WorldSize;
+  file_count: number;
+  region_count: number;
+  dimension_count: number;
+  created_at: string | null;
+  last_saved_at: string | null;
+  play_time_seconds: number | null;
+  has_icon: boolean;
+}
+
+export interface WorldBackup {
+  instance_id: string;
+  world: string;
+  file_name: string;
+  path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface GameSession {
+  id: string;
+  kind: string;
+  ref_id: string;
+  pid: number;
+  started_at: string;
+  ended_at: string | null;
+  exit_code: number | null;
+}
+
+export interface RefStats {
+  ref_id: string;
+  sessions: number;
+  play_seconds: number;
+  last_started_at: string | null;
+}
+
+export interface DayBucket {
+  date: string;
+  seconds: number;
+}
+
+export interface GameStats {
+  total_sessions: number;
+  total_play_seconds: number;
+  running_sessions: number;
+  interrupted_sessions: number;
+  last_session_at: string | null;
+  by_ref: RefStats[];
+  by_day: DayBucket[];
+  sessions: GameSession[];
+}
+
+export interface DataUsageEntry {
+  name: string;
+  bytes: number;
+}
+
+export interface DataUsage {
+  total_bytes: number;
+  entries: DataUsageEntry[];
 }

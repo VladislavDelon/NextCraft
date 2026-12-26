@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auth;
+mod backups;
 mod branding;
 mod commands;
 mod download;
@@ -17,6 +18,8 @@ mod modrinth;
 mod mods;
 mod neoforge;
 mod paths;
+mod sessions;
+mod worlds;
 
 fn main() {
     let data_root = paths::data_root().expect("failed to resolve data root");
@@ -126,6 +129,17 @@ fn main() {
             commands::stop_engine_game,
             commands::guest_profile,
             commands::set_guest_name,
+            commands::list_worlds,
+            commands::world_cover,
+            commands::rename_world,
+            commands::world_backups,
+            commands::backup_world,
+            commands::restore_world_backup,
+            commands::delete_world_backup,
+            commands::delete_world,
+            commands::open_world_folder,
+            commands::game_stats,
+            commands::data_usage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

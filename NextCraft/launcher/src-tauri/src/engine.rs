@@ -442,6 +442,9 @@ impl EngineManager {
                 log_path: log_path.clone(),
             },
         );
+        if let Ok(root) = crate::paths::data_root() {
+            crate::sessions::record_start(&root, "engine", &name, pid);
+        }
         crate::branding::brand_game_window(
             pid,
             &format!("NextCraft Engine — {}", name),
@@ -459,7 +462,14 @@ impl EngineManager {
         let mut map = self.inner.lock().expect("engine lock");
         if let Some(proc_) = map.get_mut(world) {
             match proc_.child.try_wait() {
-                Ok(Some(_)) => {
+                Ok(Some(status)) => {
+                    if let Ok(root) = crate::paths::data_root() {
+                        crate::sessions::record_end(
+                            &root,
+                            proc_.pid,
+                            status.code().map(|c| c as i64),
+                        );
+                    }
                     map.remove(world);
                 }
                 _ => {}
@@ -499,7 +509,14 @@ impl EngineManager {
         match map.get_mut(&name) {
             Some(proc_) => {
                 let _ = proc_.child.kill();
-                let _ = proc_.child.wait();
+                let status = proc_.child.wait().ok();
+                if let Ok(root) = crate::paths::data_root() {
+                    crate::sessions::record_end(
+                        &root,
+                        proc_.pid,
+                        status.and_then(|s| s.code()).map(|c| c as i64),
+                    );
+                }
                 map.remove(&name);
                 Ok(true)
             }

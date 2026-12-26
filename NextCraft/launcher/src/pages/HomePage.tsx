@@ -2,22 +2,29 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IconPlay } from '../components/Icons';
 import { toastError, toastOk } from '../components/Toast';
 import {
+  dataUsage,
   engineStatus,
+  gameStats,
   gameStatus,
   launchEngineWorld,
   launchGame,
   listEngineWorlds,
   listInstances,
+  listWorlds,
   stopGame,
 } from '../api';
 import type {
+  DataUsage,
   EngineStatus,
   EngineWorld,
+  GameStats,
   GameStatus,
   Instance,
   LoaderType,
   View,
+  WorldInfo,
 } from '../types';
+import { formatBytes, formatDuration } from './WorldsPage';
 
 interface Props {
   onNavigate: (view: View, instance?: Instance | null) => void;
@@ -75,6 +82,9 @@ export default function HomePage({ onNavigate }: Props) {
   const [worlds, setWorlds] = useState<EngineWorld[]>([]);
   const [heroId, setHeroId] = useState<string | null>(null);
   const [game, setGame] = useState<GameStatus | null>(null);
+  const [mcWorlds, setMcWorlds] = useState<WorldInfo[]>([]);
+  const [stats, setStats] = useState<GameStats | null>(null);
+  const [usage, setUsage] = useState<DataUsage | null>(null);
   const [busy, setBusy] = useState(false);
   const pollRef = useRef<number | null>(null);
 
@@ -108,6 +118,9 @@ export default function HomePage({ onNavigate }: Props) {
       .catch((err) => toastError(String(err)));
     engineStatus().then(setEngine).catch(() => setEngine(null));
     listEngineWorlds().then(setWorlds).catch(() => setWorlds([]));
+    listWorlds().then(setMcWorlds).catch(() => setMcWorlds([]));
+    gameStats().then(setStats).catch(() => setStats(null));
+    dataUsage().then(setUsage).catch(() => setUsage(null));
   }, []);
 
   useEffect(refresh, [refresh]);
@@ -184,6 +197,17 @@ export default function HomePage({ onNavigate }: Props) {
   const lastInstance = lastLaunch
     ? (instances ?? []).find((i) => i.id === lastLaunch.instanceId)
     : null;
+
+  const recentWorlds = useMemo(
+    () =>
+      [...mcWorlds]
+        .sort((a, b) => (b.last_saved_at ?? '').localeCompare(a.last_saved_at ?? ''))
+        .slice(0, 4),
+    [mcWorlds],
+  );
+
+  const runningCount = (stats?.running_sessions ?? 0) + (game?.running ? 1 : 0);
+  const totalWorldBytes = mcWorlds.reduce((sum, w) => sum + w.size.total_bytes, 0);
 
   return (
     <div className="page page--wide">
@@ -336,6 +360,55 @@ export default function HomePage({ onNavigate }: Props) {
                 </button>
               );
             })}
+          </div>
+        </>
+      )}
+
+      <div className="stat-cards" style={{ marginBottom: '26px' }}>
+        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('stats')}>
+          <div className="stat-card__value">{formatDuration(stats?.total_play_seconds)}</div>
+          <div className="stat-card__label">Время в играх</div>
+        </button>
+        <div className="stat-card">
+          <div className="stat-card__value">{mcInstances.length}</div>
+          <div className="stat-card__label">Профилей Minecraft</div>
+        </div>
+        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('worlds')}>
+          <div className="stat-card__value">{mcWorlds.length}</div>
+          <div className="stat-card__label">Миров · {formatBytes(totalWorldBytes)}</div>
+        </button>
+        <div className="stat-card">
+          <div className="stat-card__value">{usage ? formatBytes(usage.total_bytes) : '—'}</div>
+          <div className="stat-card__label">Данные на диске</div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-card__value">{runningCount}</div>
+          <div className="stat-card__label">Запущено сейчас</div>
+        </div>
+      </div>
+
+      {recentWorlds.length > 0 && (
+        <>
+          <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: '0 0 14px' }}>Последние миры</h2>
+          <div className="quick-grid" style={{ marginBottom: '26px' }}>
+            {recentWorlds.map((w) => (
+              <button
+                key={`${w.instance_id}/${w.world}`}
+                type="button"
+                className="quick-card"
+                onClick={() => onNavigate('worlds')}
+              >
+                <span className="quick-card__name">{w.display_name}</span>
+                <span className="quick-card__meta">
+                  {w.profile_name} · {formatBytes(w.size.total_bytes)}
+                </span>
+                <span className="quick-card__meta">
+                  {w.last_saved_at
+                    ? `Сохранён ${new Date(w.last_saved_at).toLocaleDateString('ru-RU')}`
+                    : '—'}
+                </span>
+              </button>
+            ))}
           </div>
         </>
       )}

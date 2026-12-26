@@ -5,6 +5,10 @@ import type {
   CreateEngineWorldInput,
   CreateInstanceInput,
   DataDirInfo,
+  DataUsage,
+  GameStats,
+  WorldBackup,
+  WorldInfo,
   DeleteInstanceInput,
   DevicePrompt,
   DuplicateInstanceInput,
@@ -157,8 +161,8 @@ export function openLoginPage(): Promise<void> {
   return invoke<void>('open_login_page');
 }
 
-export function launchGame(instanceId: string): Promise<LaunchInfo> {
-  return invoke<LaunchInfo>('launch_game', { instanceId });
+export function launchGame(instanceId: string, world?: string | null): Promise<LaunchInfo> {
+  return invoke<LaunchInfo>('launch_game', { instanceId, world: world ?? null });
 }
 
 export function gameStatus(instanceId: string): Promise<GameStatus | null> {
@@ -353,4 +357,60 @@ export function stopEngineGame(world: string): Promise<boolean> {
 
 export function openEngineLog(world: string): Promise<string> {
   return invoke<string>('open_engine_log', { world });
+}
+
+// ---------------------------------------------------------------------------
+// Stage L15 — worlds, backups, statistics
+// ---------------------------------------------------------------------------
+
+export function listWorlds(instanceId?: string | null): Promise<WorldInfo[]> {
+  return invoke<WorldInfo[]>('list_worlds', { instanceId: instanceId ?? null });
+}
+
+export function worldCover(instanceId: string, world: string): Promise<string | null> {
+  return invoke<string | null>('world_cover', { instanceId, world });
+}
+
+export function renameWorld(instanceId: string, world: string, name: string): Promise<string> {
+  return invoke<string>('rename_world', { instanceId, world, name });
+}
+
+export function worldBackups(instanceId: string, world: string): Promise<WorldBackup[]> {
+  return invoke<WorldBackup[]>('world_backups', { instanceId, world });
+}
+
+export function backupWorld(instanceId: string, world: string): Promise<WorldBackup> {
+  return invoke<WorldBackup>('backup_world', { instanceId, world });
+}
+
+export function restoreWorldBackup(
+  instanceId: string,
+  world: string,
+  fileName: string,
+): Promise<string> {
+  return invoke<string>('restore_world_backup', { instanceId, world, fileName });
+}
+
+export function deleteWorldBackup(
+  instanceId: string,
+  world: string,
+  fileName: string,
+): Promise<void> {
+  return invoke<void>('delete_world_backup', { instanceId, world, fileName });
+}
+
+export function deleteWorld(instanceId: string, world: string): Promise<WorldBackup> {
+  return invoke<WorldBackup>('delete_world', { instanceId, world });
+}
+
+export function openWorldFolder(instanceId: string, world: string): Promise<string> {
+  return invoke<string>('open_world_folder', { instanceId, world });
+}
+
+export function gameStats(): Promise<GameStats> {
+  return invoke<GameStats>('game_stats');
+}
+
+export function dataUsage(): Promise<DataUsage> {
+  return invoke<DataUsage>('data_usage');
 }

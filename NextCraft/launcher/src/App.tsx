@@ -9,6 +9,8 @@ import SettingsPage from './pages/SettingsPage';
 import JavaPage from './pages/JavaPage';
 import DiagnosticsPage from './pages/DiagnosticsPage';
 import EnginePage from './pages/EnginePage';
+import WorldsPage from './pages/WorldsPage';
+import StatsPage from './pages/StatsPage';
 import { authStatus, getAppInfo, getDataDir, guestProfile } from './api';
 import type { AppInfo, AuthStatus, DataDirInfo, GuestProfile, Instance, View } from './types';
 
@@ -86,6 +88,8 @@ export default function App() {
       {view === 'vanilla' && <InstancesPage onNavigate={navigate} preset="vanilla" />}
       {view === 'modded' && <ModdedPage onNavigate={navigate} />}
       {view === 'engine' && <EnginePage />}
+      {view === 'worlds' && <WorldsPage onNavigate={navigate} />}
+      {view === 'stats' && <StatsPage />}
       {view === 'new' && <NewInstancePage onBack={() => navigate('profiles')} />}
       {view === 'manage' && (
         <ManageInstancePage
