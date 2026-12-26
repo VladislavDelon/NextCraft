@@ -3,13 +3,14 @@ import EmptyState from '../components/EmptyState';
 import InstallPanel from '../components/InstallPanel';
 import LaunchPanel from '../components/LaunchPanel';
 import ModsPanel from '../components/ModsPanel';
-import { updateInstanceSettings } from '../api';
-import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
+import { engineStatus, listEngineWorlds, updateInstanceSettings } from '../api';
+import type { EngineStatus, EngineWorld, GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
 interface Props {
   instance: Instance | null;
   onBack: () => void;
   onOpenCatalog?: () => void;
+  onOpenEngine?: () => void;
 }
 
 const BASE_TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
@@ -40,7 +41,7 @@ function subtitle(instance: Instance): string {
   return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
 }
 
-export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: Props) {
+export default function ManageInstancePage({ instance, onBack, onOpenCatalog, onOpenEngine }: Props) {
   const [tab, setTab] = useState<string>('Моды');
   const [current, setCurrent] = useState<Instance | null>(instance);
   const [javaPath, setJavaPath] = useState('');
@@ -48,6 +49,8 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: 
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [engineInfo, setEngineInfo] = useState<EngineStatus | null>(null);
+  const [engineWorlds, setEngineWorlds] = useState<EngineWorld[]>([]);
 
   useEffect(() => {
     setCurrent(instance);
@@ -55,6 +58,13 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: 
     setMemoryMb(String(instance?.memory_settings.memory_mb ?? 4096));
     setMessage(null);
     setError(null);
+    if (instance?.game_type === 'nextcraft_engine') {
+      engineStatus().then(setEngineInfo).catch(() => setEngineInfo(null));
+      listEngineWorlds().then(setEngineWorlds).catch(() => setEngineWorlds([]));
+    } else {
+      setEngineInfo(null);
+      setEngineWorlds([]);
+    }
   }, [instance]);
 
   if (!current) {
@@ -148,8 +158,36 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: 
         {tab === 'Конфиги' && (
           <EmptyState title="Конфиги" description={`Файлы конфигурации сборки: ${current.game_directory}/config.`} />
         )}
-        {tab === 'Миры' && (
+        {tab === 'Миры' && isOriginal && (
           <EmptyState title="Миры" description={`Сохранения сборки: ${current.game_directory}/saves.`} />
+        )}
+        {tab === 'Миры' && !isOriginal && (
+          <div className="settings-list">
+            <p className="muted">
+              Миры NextCraft Engine хранятся в <span className="mono">data/engine/worlds/</span> и
+              управляются в разделе «NextCraft Engine» — там создаются новые миры, выбирается seed
+              и запускается игра.
+            </p>
+            {engineWorlds.length > 0 && (
+              <div className="settings-list">
+                {engineWorlds.map((world) => (
+                  <div className="settings-row" key={world.name}>
+                    <span>{world.name}</span>
+                    <span className="mono muted">
+                      seed {world.seed} · {world.savedChunks} чанков
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {onOpenEngine && (
+              <div className="form__footer">
+                <button type="button" className="button button--primary" onClick={onOpenEngine}>
+                  Открыть NextCraft Engine
+                </button>
+              </div>
+            )}
+          </div>
         )}
         {tab === 'Логи' && (
           <EmptyState title="Логи" description={`Логи сборки: ${current.game_directory}/logs.`} />
@@ -212,7 +250,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: 
                   <input
                     id="engine-version"
                     className="input"
-                    value={current.engine_settings?.runtime_version ?? 'не назначена'}
+                    value={current.engine_settings?.runtime_version ?? '0.1.0 (prototype)'}
                     disabled
                   />
                 </div>
@@ -221,11 +259,17 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: 
                   <input
                     id="runtime-path"
                     className="input mono"
-                    value={current.engine_settings?.runtime_path ?? ''}
-                    placeholder="Будет задан при реализации движка"
+                    value={engineInfo?.exePath ?? current.engine_settings?.runtime_path ?? ''}
+                    placeholder={engineInfo ? '' : 'nextcraft-engine.exe не найден'}
                     disabled
                   />
                 </div>
+                {!engineInfo?.exeFound && (
+                  <p className="notice notice--error">
+                    Движок не найден. Соберите его в NextCraft/engine или положите exe в
+                    data/engine/bin/.
+                  </p>
+                )}
                 <div className="field">
                   <label htmlFor="user-data">Пользовательские данные</label>
                   <input

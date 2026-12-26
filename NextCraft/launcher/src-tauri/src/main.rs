@@ -3,7 +3,9 @@
 mod auth;
 mod commands;
 mod download;
+mod engine;
 mod fabric;
+mod guest;
 mod installer;
 mod instances;
 mod java;
@@ -53,6 +55,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(installer::InstallManager::new(data_root.clone()))
         .manage(launch::LaunchManager::new(data_root.clone()))
+        .manage(engine::EngineManager::new())
         .manage(auth_manager)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
@@ -112,6 +115,16 @@ fn main() {
             commands::export_modpack,
             commands::install_modpack,
             commands::create_instance_from_modpack,
+            commands::engine_status,
+            commands::list_engine_worlds,
+            commands::create_engine_world,
+            commands::delete_engine_world,
+            commands::launch_engine_world,
+            commands::engine_game_status,
+            commands::open_engine_log,
+            commands::stop_engine_game,
+            commands::guest_profile,
+            commands::set_guest_name,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

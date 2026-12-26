@@ -7,18 +7,29 @@ interface Props {
   onNavigate: (view: View) => void;
   appInfo?: AppInfo;
   backendError?: string;
+  accountLabel?: string;
+  accountIsGuest?: boolean;
   children: ReactNode;
 }
 
 const NAV: { id: View; label: string }[] = [
   { id: 'instances', label: 'Мои сборки' },
+  { id: 'engine', label: 'NextCraft Engine' },
   { id: 'mods', label: 'Моды' },
   { id: 'modpacks', label: 'Сборки' },
   { id: 'new', label: 'Новая сборка' },
   { id: 'settings', label: 'Настройки' },
 ];
 
-export default function AppLayout({ active, onNavigate, appInfo, backendError, children }: Props) {
+export default function AppLayout({
+  active,
+  onNavigate,
+  appInfo,
+  backendError,
+  accountLabel,
+  accountIsGuest,
+  children,
+}: Props) {
   return (
     <div className="app">
       <aside className="sidebar">
@@ -44,6 +55,11 @@ export default function AppLayout({ active, onNavigate, appInfo, backendError, c
               <span className="muted">
                 v{appInfo.appVersion} · {appInfo.os}
               </span>
+              {accountLabel && (
+                <span className={`badge ${accountIsGuest ? 'badge--status' : 'badge--ok'}`}>
+                  {accountLabel}
+                </span>
+              )}
             </div>
           ) : (
             <div className="sidebar__meta muted">Загрузка…</div>

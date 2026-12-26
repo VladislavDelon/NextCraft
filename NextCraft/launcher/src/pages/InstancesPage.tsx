@@ -5,6 +5,7 @@ import Modal from '../components/Modal';
 import {
   deleteInstance,
   duplicateInstance,
+  launchGame,
   listInstances,
   renameInstance,
 } from '../api';
@@ -24,6 +25,7 @@ export default function InstancesPage({ onNavigate }: Props) {
   const [modalName, setModalName] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const refresh = () => {
     listInstances()
@@ -47,6 +49,22 @@ export default function InstancesPage({ onNavigate }: Props) {
     if (busy) return;
     setModal(null);
     setActionError(null);
+  };
+
+  const handlePlay = async (instance: Instance) => {
+    if (instance.game_type === 'nextcraft_engine') {
+      onNavigate('engine');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      const info = await launchGame(instance.id);
+      setNotice(`Игра запущена: ${instance.name} (PID ${info.pid}). Управление — в карточке сборки.`);
+      onNavigate('manage', instance);
+    } catch (err) {
+      setError(String(err));
+    }
   };
 
   const handleDuplicate = async (instance: Instance) => {
@@ -103,6 +121,7 @@ export default function InstancesPage({ onNavigate }: Props) {
       </header>
 
       {error && <div className="notice notice--error">{error}</div>}
+      {notice && <div className="notice notice--ok">{notice}</div>}
 
       {loading ? (
         <EmptyState title="Загрузка сборок…" description="Читаем instance.json из runtime data directory." />
@@ -122,6 +141,7 @@ export default function InstancesPage({ onNavigate }: Props) {
               key={instance.id}
               instance={instance}
               onManage={(item) => onNavigate('manage', item)}
+              onPlay={(item) => handlePlay(item)}
               onRename={(item) => openModal('rename', item)}
               onDuplicate={(item) => handleDuplicate(item)}
               onDelete={(item) => openModal('delete', item)}

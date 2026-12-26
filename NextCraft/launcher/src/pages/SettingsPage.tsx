@@ -1,15 +1,29 @@
 import { useEffect, useState } from 'react';
 import SectionCard from '../components/SectionCard';
-import { ensureDataDir, legacyDataInfo, migrateLegacyData } from '../api';
-import type { DataDirInfo, LegacyDataInfo, MigrationReport } from '../types';
+import { ensureDataDir, legacyDataInfo, migrateLegacyData, setGuestName } from '../api';
+import type { AuthStatus, DataDirInfo, GuestProfile, LegacyDataInfo, MigrationReport } from '../types';
 
 interface Props {
   dataDir: DataDirInfo | null;
   onDataDirChanged: () => void;
+  guest?: GuestProfile | null;
+  onGuestChanged?: (profile: GuestProfile) => void;
+  auth?: AuthStatus | null;
+  onAuthChanged?: () => void;
 }
 
-export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
+export default function SettingsPage({
+  dataDir,
+  onDataDirChanged,
+  guest,
+  onGuestChanged,
+  auth,
+}: Props) {
   const [ensuring, setEnsuring] = useState(false);
+  const [guestName, setGuestNameValue] = useState('');
+  const [guestSaving, setGuestSaving] = useState(false);
+  const [guestMessage, setGuestMessage] = useState<string | undefined>();
+  const [guestError, setGuestError] = useState<string | undefined>();
   const [message, setMessage] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [legacy, setLegacy] = useState<LegacyDataInfo | null>(null);
@@ -21,6 +35,25 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
       .then(setLegacy)
       .catch(() => setLegacy(null));
   }, []);
+
+  useEffect(() => {
+    setGuestNameValue(guest?.name ?? '');
+  }, [guest?.name]);
+
+  const handleSaveGuest = async () => {
+    setGuestSaving(true);
+    setGuestError(undefined);
+    setGuestMessage(undefined);
+    try {
+      const profile = await setGuestName(guestName);
+      onGuestChanged?.(profile);
+      setGuestMessage('Имя гостя сохранено.');
+    } catch (err) {
+      setGuestError(String(err));
+    } finally {
+      setGuestSaving(false);
+    }
+  };
 
   const handleEnsure = async () => {
     setEnsuring(true);
@@ -65,6 +98,53 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
           <p className="muted">Параметры Launcher. Файловые операции выполняются только через Rust backend.</p>
         </div>
       </header>
+
+      <SectionCard
+        title="Аккаунт"
+        description="Режим работы лаунчера. Гостевой режим не требует Microsoft-авторизации."
+      >
+        <div className="settings-list">
+          <div className="settings-row">
+            <span>Режим</span>
+            <span className="mono">
+              {auth?.phase === 'signed_in' && auth.profile
+                ? `Microsoft: ${auth.profile.name}`
+                : 'Гостевой режим'}
+            </span>
+          </div>
+          {auth?.phase !== 'signed_in' && (
+            <>
+              <div className="settings-row">
+                <span>Имя гостя</span>
+                <input
+                  className="input input--sm"
+                  style={{ maxWidth: '220px' }}
+                  value={guestName}
+                  onChange={(e) => setGuestNameValue(e.target.value)}
+                  placeholder="Player"
+                />
+              </div>
+              <div className="settings-row">
+                <span />
+                <button
+                  type="button"
+                  className="button button--ghost"
+                  onClick={handleSaveGuest}
+                  disabled={guestSaving || guestName.trim().length === 0}
+                >
+                  {guestSaving ? 'Сохранение…' : 'Сохранить имя'}
+                </button>
+              </div>
+              {guestMessage && <p className="notice notice--ok">{guestMessage}</p>}
+              {guestError && <p className="notice notice--error">{guestError}</p>}
+              <p className="muted">
+                Профиль хранится в data/guest.json. Вход через Microsoft остаётся доступным
+                в карточке сборки Minecraft Original.
+              </p>
+            </>
+          )}
+        </div>
+      </SectionCard>
 
       <SectionCard title="Общие" description="Язык и базовые параметры интерфейса.">
         <div className="settings-list">

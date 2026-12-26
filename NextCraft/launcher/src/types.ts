@@ -1,4 +1,4 @@
-export type View = 'instances' | 'new' | 'manage' | 'settings' | 'mods' | 'modpacks';
+export type View = 'instances' | 'new' | 'manage' | 'settings' | 'mods' | 'modpacks' | 'engine';
 
 export type GameType = 'minecraft_original' | 'nextcraft_engine';
 export type LoaderType = 'vanilla' | 'neoforge' | 'fabric';
@@ -321,4 +321,54 @@ export interface ModpackSummary {
   loaderVersion: string | null;
   fileCount: number;
   updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Guest profile + NextCraft Engine (Stage L9)
+// ---------------------------------------------------------------------------
+
+export interface GuestProfile {
+  name: string;
+  createdAt: string;
+}
+
+export interface EngineWorld {
+  name: string;
+  seed: number;
+  createdAt: string;
+  renderDistance: number | null;
+  backend: string | null;
+  savedChunks: number;
+  hasPlayerState: boolean;
+}
+
+export interface EngineStatus {
+  exeFound: boolean;
+  exePath: string | null;
+  dataDir: string;
+  worldsDir: string;
+}
+
+export interface EngineLaunchInfo {
+  world: string;
+  pid: number;
+  exePath: string;
+  logPath: string;
+}
+
+export interface EngineGameStatus {
+  world: string;
+  running: boolean;
+  pid: number | null;
+  state: string;
+  exitCode: number | null;
+  startedAt: string | null;
+  logPath: string | null;
+}
+
+export interface CreateEngineWorldInput {
+  name: string;
+  seed?: string | null;
+  renderDistance?: number | null;
+  backend?: string | null;
 }

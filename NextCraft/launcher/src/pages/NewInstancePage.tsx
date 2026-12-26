@@ -159,8 +159,8 @@ export default function NewInstancePage({ onBack }: Props) {
               onClick={() => setGameType('nextcraft_engine')}
             >
               <strong>NextCraft Engine</strong>
-              <span>Профиль собственного движка. Статус: в разработке.</span>
-              <em className="badge badge--engine">В разработке</em>
+              <span>Профиль собственного движка. Миры создаются и запускаются в разделе «NextCraft Engine» без авторизации.</span>
+              <em className="badge badge--engine">Без авторизации</em>
             </button>
           </div>
         )}
@@ -237,10 +237,11 @@ export default function NewInstancePage({ onBack }: Props) {
 
         {step === 3 && !isOriginal && (
           <div className="notice">
-            <strong>NextCraft Engine — в разработке.</strong>
+            <strong>NextCraft Engine — гостевой режим.</strong>
             <p className="muted" style={{ margin: '8px 0 0' }}>
-              Будет создан только профиль с собственной структурой каталогов. Версия runtime, Java и
-              параметры графики не назначаются до реализации движка.
+              Профиль движка создаётся без Java и без Microsoft-авторизации. Игровые миры
+              (название, seed, дальность прорисовки, backend) настраиваются при запуске
+              в разделе «NextCraft Engine».
             </p>
           </div>
         )}
@@ -277,15 +278,15 @@ export default function NewInstancePage({ onBack }: Props) {
               <>
                 <div className="settings-row">
                   <span>Runtime</span>
-                  <span className="mono">не назначен</span>
+                  <span className="mono">nextcraft-engine.exe</span>
                 </div>
                 <div className="settings-row">
                   <span>Каталог данных</span>
-                  <span className="mono">nextcraft/</span>
+                  <span className="mono">data/engine/</span>
                 </div>
                 <div className="settings-row">
                   <span>Статус</span>
-                  <span className="mono">в разработке</span>
+                  <span className="mono">работает как гость</span>
                 </div>
               </>
             )}

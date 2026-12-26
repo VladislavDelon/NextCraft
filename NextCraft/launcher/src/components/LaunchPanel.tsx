@@ -151,13 +151,18 @@ export default function LaunchPanel({ instance }: Props) {
 
       {auth?.phase === 'signed_out' && (
         <div className="install-actions">
+          <span className="badge badge--status">Гостевой режим</span>
+          <span className="muted">
+            NextCraft Engine и все функции лаунчера работают без входа. Для официального
+            Minecraft Original при запуске потребуется аккаунт Microsoft с лицензией.
+          </span>
           <button
             type="button"
-            className="button button--primary"
+            className="button button--ghost"
             onClick={handleLogin}
             disabled={authBusy}
           >
-            {authBusy ? 'Запуск входа…' : 'Войти через Microsoft'}
+            {authBusy ? 'Запуск входа…' : 'Войти через Microsoft (для Minecraft)'}
           </button>
           {auth.has_stored_session && (
             <span className="muted">Найдена сохранённая сессия — вход будет восстановлен автоматически.</span>
@@ -212,7 +217,10 @@ export default function LaunchPanel({ instance }: Props) {
         <>
           <h3 style={{ marginTop: '1.5rem' }}>Запуск игры</h3>
           {!signedIn && auth?.phase !== 'awaiting' && (
-            <p className="muted">Войдите через Microsoft, чтобы запустить Minecraft.</p>
+            <p className="muted">
+              Гостевой режим: при запуске Minecraft Original потребуется авторизация Microsoft
+              с лицензией — попытка запуска покажет точную причину.
+            </p>
           )}
           {signedIn && !running && game?.state === 'exited' && (
             <div className="notice">
@@ -256,7 +264,7 @@ export default function LaunchPanel({ instance }: Props) {
                 type="button"
                 className="button button--primary"
                 onClick={handlePlay}
-                disabled={!signedIn || launchBusy || auth?.phase === 'awaiting'}
+                disabled={launchBusy || auth?.phase === 'awaiting'}
               >
                 {launchBusy ? 'Запуск…' : 'Играть'}
               </button>

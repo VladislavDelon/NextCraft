@@ -66,8 +66,10 @@ pub struct App {
 pub fn run(cli: Cli, world: World) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
+    let mut player = Player::spawn(&world);
+    load_player_state(&world.root, &mut player);
     let mut app = App {
-        player: Player::spawn(&world),
+        player,
         cli,
         world,
         telemetry: Telemetry::new(),
@@ -272,6 +274,7 @@ impl App {
             if saved > 0 {
                 println!("[world] autosaved {saved} edited chunks");
             }
+            save_player_state(&self.world.root, &self.player);
             self.last_autosave = Instant::now();
         }
     }
@@ -505,6 +508,59 @@ fn copy_frame_to_buffer(
     (buffer, padded_row, w, h)
 }
 
+// ---------------------------------------------------------------------
+// Сохранение состояния игрока (player.json рядом с world.json)
+// ---------------------------------------------------------------------
+
+fn player_state_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("player.json")
+}
+
+fn save_player_state(root: &std::path::Path, player: &Player) {
+    let json = serde_json::json!({
+        "pos": [player.pos.x, player.pos.y, player.pos.z],
+        "yaw": player.yaw,
+        "pitch": player.pitch,
+        "fly": player.fly,
+    });
+    let _ = std::fs::write(player_state_path(root), serde_json::to_string(&json).unwrap());
+}
+
+fn load_player_state(root: &std::path::Path, player: &mut Player) {
+    let Ok(text) = std::fs::read_to_string(player_state_path(root)) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    let Some(pos) = v.get("pos").and_then(|p| p.as_array()) else {
+        return;
+    };
+    if pos.len() == 3 {
+        if let (Some(x), Some(y), Some(z)) = (
+            pos[0].as_f64(),
+            pos[1].as_f64(),
+            pos[2].as_f64(),
+        ) {
+            // Не принимаем позиции внутри блоков/под картой — спавн безопаснее.
+            if y > -10.0 && y < (WORLD_HEIGHT + 16) as f64 {
+                player.pos = glam::DVec3::new(x, y, z);
+                player.spawn_set = true;
+            }
+        }
+    }
+    if let Some(yaw) = v.get("yaw").and_then(|v| v.as_f64()) {
+        player.yaw = yaw;
+    }
+    if let Some(pitch) = v.get("pitch").and_then(|v| v.as_f64()) {
+        player.pitch = pitch.clamp(-1.5, 1.5);
+    }
+    if let Some(fly) = v.get("fly").and_then(|v| v.as_bool()) {
+        player.fly = fly;
+    }
+    println!("[player] restored position from player.json");
+}
+
 fn digit_index(code: KeyCode) -> Option<usize> {
     Some(match code {
         KeyCode::Digit1 => 0,
@@ -593,6 +649,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 self.world.save_all();
+                save_player_state(&self.world.root, &self.player);
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -663,6 +720,7 @@ impl ApplicationHandler for App {
                     )
                 );
                 self.world.save_all();
+                save_player_state(&self.world.root, &self.player);
                 std::process::exit(0);
             }
         }

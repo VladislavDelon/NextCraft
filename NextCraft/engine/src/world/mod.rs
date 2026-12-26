@@ -116,6 +116,9 @@ impl Worker {
 }
 
 pub struct World {
+    /// Корень мира (worlds/<name>/) — там world.json и player.json.
+    pub root: PathBuf,
+    /// Каталог чанков NCE1 (root/chunks).
     pub dir: PathBuf,
     pub seed: u64,
     pub name: String,
@@ -167,6 +170,7 @@ impl World {
             .map_err(|e| format!("create {}: {e}", chunks_dir.display()))?;
         let worker_dir = chunks_dir.clone();
         Ok(Self {
+            root: dir.clone(),
             dir: chunks_dir,
             seed,
             name,

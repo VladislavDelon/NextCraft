@@ -2,14 +2,20 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   AppInfo,
   AuthStatus,
+  CreateEngineWorldInput,
   CreateInstanceInput,
   DataDirInfo,
   DeleteInstanceInput,
   DevicePrompt,
   DuplicateInstanceInput,
   EnsureDataDirResult,
+  EngineGameStatus,
+  EngineLaunchInfo,
+  EngineStatus,
+  EngineWorld,
   GameDiagnostics,
   GameStatus,
+  GuestProfile,
   InstallState,
   Instance,
   InstalledMod,
@@ -295,4 +301,56 @@ export function createInstanceFromModpack(modpackId: string, name: string): Prom
   return invoke<Instance>('create_instance_from_modpack', {
     input: { modpackId, name },
   });
+}
+
+// ---------------------------------------------------------------------------
+// Guest profile + NextCraft Engine (Stage L9)
+// ---------------------------------------------------------------------------
+
+export function guestProfile(): Promise<GuestProfile> {
+  return invoke<GuestProfile>('guest_profile');
+}
+
+export function setGuestName(name: string): Promise<GuestProfile> {
+  return invoke<GuestProfile>('set_guest_name', { name });
+}
+
+export function engineStatus(): Promise<EngineStatus> {
+  return invoke<EngineStatus>('engine_status');
+}
+
+export function listEngineWorlds(): Promise<EngineWorld[]> {
+  return invoke<EngineWorld[]>('list_engine_worlds');
+}
+
+export function createEngineWorld(input: CreateEngineWorldInput): Promise<EngineWorld> {
+  return invoke<EngineWorld>('create_engine_world', { input });
+}
+
+export function deleteEngineWorld(name: string, confirmName: string): Promise<void> {
+  return invoke<void>('delete_engine_world', { name, confirmName });
+}
+
+export function launchEngineWorld(
+  world: string,
+  renderDistance?: number | null,
+  backend?: string | null,
+): Promise<EngineLaunchInfo> {
+  return invoke<EngineLaunchInfo>('launch_engine_world', {
+    world,
+    renderDistance: renderDistance ?? null,
+    backend: backend ?? null,
+  });
+}
+
+export function engineGameStatus(world: string): Promise<EngineGameStatus> {
+  return invoke<EngineGameStatus>('engine_game_status', { world });
+}
+
+export function stopEngineGame(world: string): Promise<boolean> {
+  return invoke<boolean>('stop_engine_game', { world });
+}
+
+export function openEngineLog(world: string): Promise<string> {
+  return invoke<string>('open_engine_log', { world });
 }

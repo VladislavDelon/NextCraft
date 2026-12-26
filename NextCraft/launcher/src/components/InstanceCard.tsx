@@ -20,6 +20,7 @@ const LOADER_LABELS: Record<LoaderType, string> = {
 interface Props {
   instance: Instance;
   onManage: (instance: Instance) => void;
+  onPlay: (instance: Instance) => void;
   onRename: (instance: Instance) => void;
   onDuplicate: (instance: Instance) => void;
   onDelete: (instance: Instance) => void;
@@ -34,7 +35,7 @@ function versionLine(instance: Instance): string {
   return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
 }
 
-export default function InstanceCard({ instance, onManage, onRename, onDuplicate, onDelete }: Props) {
+export default function InstanceCard({ instance, onManage, onPlay, onRename, onDuplicate, onDelete }: Props) {
   const isEngine = instance.game_type === 'nextcraft_engine';
   return (
     <article className="instance-card">
@@ -55,8 +56,8 @@ export default function InstanceCard({ instance, onManage, onRename, onDuplicate
         <button
           type="button"
           className="button button--primary"
-          disabled
-          title="Запуск будет доступен после установки Minecraft (Stage L4)"
+          onClick={() => onPlay(instance)}
+          title={isEngine ? 'Открыть раздел NextCraft Engine' : 'Запустить игру'}
         >
           Играть
         </button>

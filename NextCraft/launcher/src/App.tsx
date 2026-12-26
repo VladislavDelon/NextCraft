@@ -6,15 +6,23 @@ import ManageInstancePage from './pages/ManageInstancePage';
 import ModsPage from './pages/ModsPage';
 import ModpacksPage from './pages/ModpacksPage';
 import SettingsPage from './pages/SettingsPage';
-import { getAppInfo, getDataDir } from './api';
-import type { AppInfo, DataDirInfo, Instance, View } from './types';
+import EnginePage from './pages/EnginePage';
+import { authStatus, getAppInfo, getDataDir, guestProfile } from './api';
+import type { AppInfo, AuthStatus, DataDirInfo, GuestProfile, Instance, View } from './types';
 
 export default function App() {
   const [view, setView] = useState<View>('instances');
   const [selected, setSelected] = useState<Instance | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | undefined>();
   const [dataDir, setDataDir] = useState<DataDirInfo | null>(null);
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [guest, setGuest] = useState<GuestProfile | null>(null);
   const [backendError, setBackendError] = useState<string | undefined>();
+
+  const refreshAuth = () => {
+    authStatus().then(setAuth).catch(() => setAuth(null));
+    guestProfile().then(setGuest).catch(() => setGuest(null));
+  };
 
   useEffect(() => {
     let alive = true;
@@ -32,6 +40,16 @@ export default function App() {
       .catch((error) => {
         if (alive) setBackendError(String(error));
       });
+    authStatus()
+      .then((status) => {
+        if (alive) setAuth(status);
+      })
+      .catch(() => {});
+    guestProfile()
+      .then((profile) => {
+        if (alive) setGuest(profile);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -50,14 +68,40 @@ export default function App() {
     }
   };
 
+  const signedIn = auth?.phase === 'signed_in' && auth.profile !== null;
+
   return (
-    <AppLayout active={view} onNavigate={navigate} appInfo={appInfo} backendError={backendError}>
+    <AppLayout
+      active={view}
+      onNavigate={navigate}
+      appInfo={appInfo}
+      backendError={backendError}
+      accountLabel={signedIn ? `Microsoft: ${auth?.profile?.name ?? ''}` : `Гость: ${guest?.name ?? 'Player'}`}
+      accountIsGuest={!signedIn}
+    >
       {view === 'instances' && <InstancesPage onNavigate={navigate} />}
       {view === 'new' && <NewInstancePage onBack={() => navigate('instances')} />}
-      {view === 'manage' && <ManageInstancePage instance={selected} onBack={() => navigate('instances')} onOpenCatalog={() => navigate('mods')} />}
+      {view === 'manage' && (
+        <ManageInstancePage
+          instance={selected}
+          onBack={() => navigate('instances')}
+          onOpenCatalog={() => navigate('mods')}
+          onOpenEngine={() => navigate('engine')}
+        />
+      )}
       {view === 'mods' && <ModsPage />}
       {view === 'modpacks' && <ModpacksPage onInstanceCreated={() => navigate('instances')} />}
-      {view === 'settings' && <SettingsPage dataDir={dataDir} onDataDirChanged={refreshDataDir} />}
+      {view === 'engine' && <EnginePage />}
+      {view === 'settings' && (
+        <SettingsPage
+          dataDir={dataDir}
+          onDataDirChanged={refreshDataDir}
+          guest={guest}
+          onGuestChanged={setGuest}
+          auth={auth}
+          onAuthChanged={refreshAuth}
+        />
+      )}
     </AppLayout>
   );
 }

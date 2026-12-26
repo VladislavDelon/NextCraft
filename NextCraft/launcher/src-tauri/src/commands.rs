@@ -356,7 +356,21 @@ pub fn launch_game(
             report.missing, report.corrupt
         ));
     }
-    let session = auth.session()?;
+    let session = auth.session().map_err(|error| {
+        // Понятные сообщения вместо технических деталей OAuth/client ID.
+        if error.contains("client ID") || error.contains("not configured") {
+            "Для запуска Minecraft Original нужен вход в Microsoft-аккаунт. \
+             Войдите через Microsoft в карточке сборки (учётные данные настраиваются \
+             через NEXTCRAFT_MS_CLIENT_ID или microsoft_client_id в data/config.json)."
+                .to_string()
+        } else if error.contains("not signed in") {
+            "Требуется авторизация Microsoft: официальный Minecraft запускается \
+             только с действующей лицензией аккаунта Minecraft Java Edition."
+                .to_string()
+        } else {
+            error
+        }
+    })?;
     let info = launches.launch(&instance_id, &session)?;
     info!("launch_game -> pid {} for {}", info.pid, instance_id);
     Ok(info)
@@ -747,5 +761,119 @@ pub fn open_crash_report(
             .map_err(|error| format!("failed to open crash report: {error}"))?;
     }
     info!("open_crash_report -> {}", path_string);
+    Ok(path_string)
+}
+
+// ---------------------------------------------------------------------------
+// NextCraft Engine worlds + guest profile (Stage L9)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn engine_status() -> crate::engine::EngineStatus {
+    crate::engine::engine_status()
+}
+
+#[tauri::command]
+pub fn list_engine_worlds() -> Result<Vec<crate::engine::EngineWorldInfo>, String> {
+    let worlds = crate::engine::list_worlds()?;
+    info!("list_engine_worlds -> {} worlds", worlds.len());
+    Ok(worlds)
+}
+
+#[tauri::command]
+pub fn create_engine_world(
+    input: crate::engine::CreateEngineWorldInput,
+) -> Result<crate::engine::EngineWorldInfo, String> {
+    let world = crate::engine::create_world(&input)?;
+    info!("create_engine_world -> {} (seed {})", world.name, world.seed);
+    Ok(world)
+}
+
+#[tauri::command]
+pub fn delete_engine_world(name: String, confirm_name: String) -> Result<(), String> {
+    crate::engine::delete_world(&name, &confirm_name)?;
+    info!("delete_engine_world -> {}", name);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn launch_engine_world(
+    world: String,
+    render_distance: Option<u32>,
+    backend: Option<String>,
+    manager: State<'_, crate::engine::EngineManager>,
+) -> Result<crate::engine::EngineLaunchInfo, String> {
+    let info = manager.launch(&world, render_distance, backend)?;
+    info!("launch_engine_world -> pid {} world {}", info.pid, info.world);
+    Ok(info)
+}
+
+#[tauri::command]
+pub fn engine_game_status(
+    world: String,
+    manager: State<'_, crate::engine::EngineManager>,
+) -> crate::engine::EngineGameStatus {
+    manager.status(&world)
+}
+
+#[tauri::command]
+pub fn stop_engine_game(
+    world: String,
+    manager: State<'_, crate::engine::EngineManager>,
+) -> Result<bool, String> {
+    let stopped = manager.stop(&world)?;
+    info!("stop_engine_game -> {} world {}", stopped, world);
+    Ok(stopped)
+}
+
+#[tauri::command]
+pub fn guest_profile() -> crate::guest::GuestProfile {
+    crate::guest::get_profile()
+}
+
+#[tauri::command]
+pub fn set_guest_name(name: String) -> Result<crate::guest::GuestProfile, String> {
+    let profile = crate::guest::set_name(&name)?;
+    info!("set_guest_name -> {}", profile.name);
+    Ok(profile)
+}
+
+/// Opens the engine log file for a world in the system file manager.
+#[tauri::command]
+pub fn open_engine_log(world: String) -> Result<String, String> {
+    let name = crate::engine::sanitize_world_name(&world)?;
+    // Log path is only known while the process is tracked; fall back to the
+    // newest log file for this world in data/engine/logs/.
+    let logs = crate::engine::engine_root()?.join("logs");
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if logs.is_dir() {
+        for entry in std::fs::read_dir(&logs).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let file = entry.file_name().to_string_lossy().to_string();
+            if file.starts_with(&format!("engine-{name}-")) && file.ends_with(".log") {
+                candidates.push(entry.path());
+            }
+        }
+    }
+    candidates.sort();
+    let path = candidates
+        .pop()
+        .ok_or_else(|| "лог игры ещё не создан".to_string())?;
+    let path_string = path.display().to_string();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/c", "start", "", &path_string])
+            .spawn()
+            .map_err(|error| format!("failed to open log: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&path_string)
+            .spawn()
+            .map_err(|error| format!("failed to open log: {error}"))?;
+    }
+    info!("open_engine_log -> {}", path_string);
     Ok(path_string)
 }

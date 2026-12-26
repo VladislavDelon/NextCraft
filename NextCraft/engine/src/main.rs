@@ -20,6 +20,7 @@ use std::path::PathBuf;
 pub struct Cli {
     pub data_root: PathBuf,
     pub world: String,
+    pub seed: Option<u64>,
     pub render_distance: i32,
     pub bench_seconds: Option<f64>,
     pub screenshot: Option<PathBuf>,
@@ -32,6 +33,7 @@ fn parse_args() -> Result<Cli, String> {
         // чтобы лаунчер мог передать --data-root <launcher>/data/engine.
         data_root: default_data_root(),
         world: "world".to_string(),
+        seed: None,
         render_distance: 8,
         bench_seconds: None,
         screenshot: None,
@@ -45,6 +47,10 @@ fn parse_args() -> Result<Cli, String> {
             }
             "--world" => {
                 cli.world = args.next().ok_or("--world needs a name")?;
+            }
+            "--seed" => {
+                let v = args.next().ok_or("--seed needs a value")?;
+                cli.seed = Some(v.parse().map_err(|_| "bad --seed value")?);
             }
             "--render-distance" => {
                 let v = args.next().ok_or("--render-distance needs a value")?;
@@ -66,7 +72,7 @@ fn parse_args() -> Result<Cli, String> {
             "--help" | "-h" => {
                 println!(
                     "nextcraft-engine [--data-root PATH] [--world NAME] \
-                     [--render-distance N] [--bench SECONDS] [--screenshot PATH] \
+                     [--render-distance N] [--seed N] [--bench SECONDS] [--screenshot PATH] \
                      [--backend vulkan|dx12|gl|auto]"
                 );
                 std::process::exit(0);
@@ -98,7 +104,26 @@ fn main() {
     println!("  world:          {}", cli.world);
     println!("  render dist:    {} chunks", cli.render_distance);
 
+    if cli.world.is_empty()
+        || cli.world.contains('/')
+        || cli.world.contains('\\')
+        || cli.world.contains("..")
+    {
+        eprintln!("error: invalid world name: {:?}", cli.world);
+        std::process::exit(2);
+    }
     let world_dir = cli.data_root.join("worlds").join(&cli.world);
+    // --seed явно переопределяет seed в world.json (лаунчер обычно пишет
+    // манифест сам при создании мира — тогда флаг не нужен).
+    if let Some(seed) = cli.seed {
+        let _ = std::fs::create_dir_all(&world_dir);
+        let json = serde_json::json!({
+            "name": cli.world,
+            "seed": seed,
+            "version": 1,
+        });
+        let _ = std::fs::write(world_dir.join("world.json"), serde_json::to_string_pretty(&json).unwrap());
+    }
     let mut world = world::World::open(&world_dir, cli.world.clone())
         .unwrap_or_else(|err| {
             eprintln!("error: failed to open world: {err}");
