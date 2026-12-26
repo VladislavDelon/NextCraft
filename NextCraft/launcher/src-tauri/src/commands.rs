@@ -1,8 +1,8 @@
 use serde::Serialize;
 use serde_json::{json, Value};
-use tracing::info;
+use tracing::{info, warn};
 
-use crate::auth::{AuthManager, AuthStatus, DevicePrompt};
+use crate::auth::{AuthManager, AuthStatus, DevicePrompt, McProfile, MinecraftSession};
 use crate::installer::{InstallManager, InstallState, VerifyReport};
 use crate::instances::{
     CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, GameType, Instance,
@@ -356,21 +356,46 @@ pub fn launch_game(
             report.missing, report.corrupt
         ));
     }
-    let session = auth.session().map_err(|error| {
-        // Понятные сообщения вместо технических деталей OAuth/client ID.
-        if error.contains("client ID") || error.contains("not configured") {
-            "Для запуска Minecraft Original нужен вход в Microsoft-аккаунт. \
-             Войдите через Microsoft в карточке сборки (учётные данные настраиваются \
-             через NEXTCRAFT_MS_CLIENT_ID или microsoft_client_id в data/config.json)."
-                .to_string()
-        } else if error.contains("not signed in") {
-            "Требуется авторизация Microsoft: официальный Minecraft запускается \
-             только с действующей лицензией аккаунта Minecraft Java Edition."
-                .to_string()
-        } else {
-            error
+    let session = match auth.session() {
+        Ok(session) => session,
+        Err(error) => {
+            // Dev-only escape hatch: NEXTCRAFT_DEV_OFFLINE=1 lets developers
+            // spawn the real client JVM without a Microsoft session to test
+            // the launch pipeline (classpath, natives, Java, window). The
+            // token is intentionally invalid — the Minecraft client itself
+            // still enforces authentication and will show its own error, so
+            // this does NOT bypass license verification.
+            if std::env::var("NEXTCRAFT_DEV_OFFLINE")
+                .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
+                .unwrap_or(false)
+            {
+                warn!("launch_game -> dev offline session (NEXTCRAFT_DEV_OFFLINE)");
+                MinecraftSession {
+                    access_token: "0".repeat(32),
+                    profile: McProfile {
+                        name: "DevPlayer".to_string(),
+                        uuid: "00000000000000000000000000000001".to_string(),
+                    },
+                    xuid: "0".to_string(),
+                    client_id: "dev-offline".to_string(),
+                }
+            } else {
+                // Понятные сообщения вместо технических деталей OAuth/client ID.
+                return Err(if error.contains("client ID") || error.contains("not configured") {
+                    "Для запуска Minecraft Original нужен вход в Microsoft-аккаунт. \
+                     Войдите через Microsoft в карточке сборки (учётные данные настраиваются \
+                     через NEXTCRAFT_MS_CLIENT_ID или microsoft_client_id в data/config.json)."
+                        .to_string()
+                } else if error.contains("not signed in") {
+                    "Требуется авторизация Microsoft: официальный Minecraft запускается \
+                     только с действующей лицензией аккаунта Minecraft Java Edition."
+                        .to_string()
+                } else {
+                    error
+                });
+            }
         }
-    })?;
+    };
     let info = launches.launch(&instance_id, &session)?;
     info!("launch_game -> pid {} for {}", info.pid, instance_id);
     Ok(info)

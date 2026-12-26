@@ -622,7 +622,7 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("NextCraft Engine — L8 prototype")
+            .with_title("NextCraft Engine")
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
         let window = Arc::new(
             event_loop

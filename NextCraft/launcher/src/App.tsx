@@ -1,17 +1,19 @@
 import { useEffect, useState } from 'react';
 import AppLayout from './layouts/AppLayout';
+import HomePage from './pages/HomePage';
 import InstancesPage from './pages/InstancesPage';
+import ModdedPage from './pages/ModdedPage';
 import NewInstancePage from './pages/NewInstancePage';
 import ManageInstancePage from './pages/ManageInstancePage';
-import ModsPage from './pages/ModsPage';
-import ModpacksPage from './pages/ModpacksPage';
 import SettingsPage from './pages/SettingsPage';
+import JavaPage from './pages/JavaPage';
+import DiagnosticsPage from './pages/DiagnosticsPage';
 import EnginePage from './pages/EnginePage';
 import { authStatus, getAppInfo, getDataDir, guestProfile } from './api';
 import type { AppInfo, AuthStatus, DataDirInfo, GuestProfile, Instance, View } from './types';
 
 export default function App() {
-  const [view, setView] = useState<View>('instances');
+  const [view, setView] = useState<View>('home');
   const [selected, setSelected] = useState<Instance | null>(null);
   const [appInfo, setAppInfo] = useState<AppInfo | undefined>();
   const [dataDir, setDataDir] = useState<DataDirInfo | null>(null);
@@ -79,19 +81,22 @@ export default function App() {
       accountLabel={signedIn ? `Microsoft: ${auth?.profile?.name ?? ''}` : `Гость: ${guest?.name ?? 'Player'}`}
       accountIsGuest={!signedIn}
     >
-      {view === 'instances' && <InstancesPage onNavigate={navigate} />}
-      {view === 'new' && <NewInstancePage onBack={() => navigate('instances')} />}
+      {view === 'home' && <HomePage onNavigate={navigate} />}
+      {view === 'profiles' && <InstancesPage onNavigate={navigate} preset="all" />}
+      {view === 'vanilla' && <InstancesPage onNavigate={navigate} preset="vanilla" />}
+      {view === 'modded' && <ModdedPage onNavigate={navigate} />}
+      {view === 'engine' && <EnginePage />}
+      {view === 'new' && <NewInstancePage onBack={() => navigate('profiles')} />}
       {view === 'manage' && (
         <ManageInstancePage
           instance={selected}
-          onBack={() => navigate('instances')}
-          onOpenCatalog={() => navigate('mods')}
+          onBack={() => navigate('profiles')}
+          onOpenCatalog={() => navigate('modded')}
           onOpenEngine={() => navigate('engine')}
         />
       )}
-      {view === 'mods' && <ModsPage />}
-      {view === 'modpacks' && <ModpacksPage onInstanceCreated={() => navigate('instances')} />}
-      {view === 'engine' && <EnginePage />}
+      {view === 'java' && <JavaPage />}
+      {view === 'diagnostics' && <DiagnosticsPage />}
       {view === 'settings' && (
         <SettingsPage
           dataDir={dataDir}

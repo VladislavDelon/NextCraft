@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import EmptyState from '../components/EmptyState';
 import InstanceCard from '../components/InstanceCard';
 import Modal from '../components/Modal';
@@ -13,34 +13,44 @@ import type { Instance, View } from '../types';
 
 interface Props {
   onNavigate: (view: View, instance?: Instance | null) => void;
+  preset?: 'all' | 'vanilla' | 'modded' | 'engine';
+  bare?: boolean;
 }
 
-type ModalState = { kind: 'rename' | 'delete'; instance: Instance } | null;
-type ModeFilter = 'all' | Instance['game_type'];
-
-const MODES: {
-  id: Exclude<ModeFilter, 'all'>;
-  title: string;
-  desc: string;
-  tag: string;
-}[] = [
-  {
-    id: 'minecraft_original',
-    title: 'Minecraft Original',
-    desc: 'Классический Minecraft Java Edition: Vanilla, NeoForge, Fabric, моды и сборки.',
-    tag: 'MINECRAFT ORIGINAL',
+const PRESET_META: Record<NonNullable<Props['preset']>, { title: string; desc: string }> = {
+  all: {
+    title: 'Профили',
+    desc: 'Игровые профили Minecraft Original и NextCraft Engine с изолированными данными.',
   },
-  {
-    id: 'nextcraft_engine',
+  vanilla: {
+    title: 'Vanilla',
+    desc: 'Чистый Minecraft Java Edition без модов и загрузчиков.',
+  },
+  modded: {
+    title: 'Modded',
+    desc: 'Профили с Fabric и NeoForge — моды и сборки.',
+  },
+  engine: {
     title: 'NextCraft Engine',
-    desc: 'Самостоятельная игра на собственном движке NextCraft — без Java и авторизации.',
-    tag: 'NEXTCRAFT ENGINE',
+    desc: 'Профили собственного движка NextCraft.',
   },
-];
+};
 
-export default function InstancesPage({ onNavigate }: Props) {
+type ModalState = { kind: 'rename' | 'delete'; instance: Instance } | null;
+
+function matchesPreset(instance: Instance, preset: Props['preset']): boolean {
+  if (!preset || preset === 'all') return true;
+  if (preset === 'engine') return instance.game_type === 'nextcraft_engine';
+  if (instance.game_type !== 'minecraft_original') return false;
+  if (preset === 'vanilla') return instance.loader_type === 'vanilla';
+  if (preset === 'modded') {
+    return instance.loader_type === 'fabric' || instance.loader_type === 'neoforge';
+  }
+  return true;
+}
+
+export default function InstancesPage({ onNavigate, preset = 'all', bare = false }: Props) {
   const [instances, setInstances] = useState<Instance[]>([]);
-  const [mode, setMode] = useState<ModeFilter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
@@ -48,6 +58,11 @@ export default function InstancesPage({ onNavigate }: Props) {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const filtered = useMemo(
+    () => instances.filter((i) => matchesPreset(i, preset)),
+    [instances, preset],
+  );
 
   const refresh = () => {
     listInstances()
@@ -82,7 +97,7 @@ export default function InstancesPage({ onNavigate }: Props) {
     setNotice(null);
     try {
       const info = await launchGame(instance.id);
-      setNotice(`Игра запущена: ${instance.name} (PID ${info.pid}). Управление — в карточке сборки.`);
+      setNotice(`Игра запущена: ${instance.name} (PID ${info.pid}). Управление — в карточке профиля.`);
       onNavigate('manage', instance);
     } catch (err) {
       setError(String(err));
@@ -121,64 +136,63 @@ export default function InstancesPage({ onNavigate }: Props) {
   const deleteMatches = modal?.kind === 'delete' && modalName.trim() === modal.instance.name;
   const renameValid = modal?.kind === 'rename' && modalName.trim().length > 0;
   const canConfirm = modal?.kind === 'delete' ? deleteMatches : renameValid;
+  const meta = PRESET_META[preset];
+  const showHeaderActions = preset === 'all' || preset === 'modded' || preset === 'vanilla';
 
   return (
     <div className="page">
+      {!bare && (
       <header className="page-header">
         <div>
-          <h1>Мои сборки</h1>
-          <p className="muted">Игровые профили Minecraft Original и NextCraft Engine с изолированными данными.</p>
+          <h1>{meta.title}</h1>
+          <p className="muted">{meta.desc}</p>
         </div>
-        <div className="page-header__actions">
-          <button type="button" className="button button--ghost" disabled title="Импорт сборок — следующий этап">
-            Импорт сборки
-          </button>
-          <button type="button" className="button button--ghost" onClick={() => onNavigate('settings')}>
-            Настройки
-          </button>
-          <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
-            Новая сборка
-          </button>
-        </div>
+        {showHeaderActions && (
+          <div className="page-header__actions">
+            <button type="button" className="button button--ghost" onClick={() => onNavigate('settings')}>
+              Настройки
+            </button>
+            <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
+              Новый профиль
+            </button>
+          </div>
+        )}
       </header>
+      )}
 
       {error && <div className="notice notice--error">{error}</div>}
       {notice && <div className="notice notice--ok">{notice}</div>}
 
-      <div className="mode-cards">
-        {MODES.map((m) => (
-          <button
-            key={m.id}
-            type="button"
-            className={`mode-card ${mode === m.id ? 'mode-card--active' : ''}`}
-            onClick={() => {
-              setMode(mode === m.id ? 'all' : m.id);
-              if (m.id === 'nextcraft_engine') onNavigate('engine');
-            }}
-          >
-            <span className="mode-card__tag">{m.tag}</span>
-            <span className="mode-card__title">{m.title}</span>
-            <span className="mode-card__desc muted">{m.desc}</span>
-          </button>
-        ))}
-      </div>
-
       {loading ? (
-        <EmptyState title="Загрузка сборок…" description="Читаем instance.json из runtime data directory." />
-      ) : instances.filter((i) => mode === 'all' || i.game_type === mode).length === 0 ? (
+        <div className="card-grid">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="instance-card skeleton" style={{ height: 190 }} />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
         <EmptyState
-          title={mode === 'all' ? 'Пока нет ни одной сборки' : 'В этом режиме сборок нет'}
-          description="Создайте профиль Minecraft Original или откройте раздел NextCraft Engine."
-          actionLabel="Создать сборку"
-          onAction={() => onNavigate('new')}
+          title={
+            preset === 'all'
+              ? 'Пока нет ни одного профиля'
+              : preset === 'vanilla'
+                ? 'Vanilla-профилей нет'
+                : preset === 'modded'
+                  ? 'Modded-профилей нет'
+                  : 'Профилей движка нет'
+          }
+          description={
+            preset === 'engine'
+              ? 'Миры NextCraft Engine управляются в разделе «NextCraft Engine».'
+              : 'Создайте профиль Minecraft Original или откройте раздел NextCraft Engine.'
+          }
+          actionLabel={preset === 'engine' ? 'Открыть Engine' : 'Новый профиль'}
+          onAction={() => (preset === 'engine' ? onNavigate('engine') : onNavigate('new'))}
           secondaryLabel="Настройки"
           onSecondary={() => onNavigate('settings')}
         />
       ) : (
         <div className="card-grid">
-          {instances
-            .filter((i) => mode === 'all' || i.game_type === mode)
-            .map((instance) => (
+          {filtered.map((instance) => (
             <InstanceCard
               key={instance.id}
               instance={instance}
@@ -194,12 +208,12 @@ export default function InstancesPage({ onNavigate }: Props) {
 
       {modal && (
         <Modal
-          title={modal.kind === 'rename' ? 'Переименовать сборку' : 'Удалить сборку'}
+          title={modal.kind === 'rename' ? 'Переименовать профиль' : 'Удалить профиль'}
           onClose={closeModal}
         >
           {modal.kind === 'rename' ? (
             <>
-              <p className="muted">UUID сборки не изменится: {modal.instance.id}</p>
+              <p className="muted">UUID профиля не изменится: {modal.instance.id}</p>
               <div className="field">
                 <label htmlFor="rename-input">Новое название</label>
                 <input
@@ -214,7 +228,7 @@ export default function InstancesPage({ onNavigate }: Props) {
           ) : (
             <>
               <p>
-                Будет удалён только каталог этой сборки. Введите точное название для подтверждения:
+                Будет удалён только каталог этого профиля. Введите точное название для подтверждения:
               </p>
               <p className="mono">{modal.instance.name}</p>
               <div className="field">

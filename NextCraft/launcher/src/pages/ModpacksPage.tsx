@@ -16,7 +16,13 @@ const LOADER_LABELS: Record<string, string> = {
   fabric: 'Fabric',
 };
 
-export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?: (id: string) => void }) {
+export default function ModpacksPage({
+  onInstanceCreated,
+  bare = false,
+}: {
+  onInstanceCreated?: (id: string) => void;
+  bare?: boolean;
+}) {
   const [packs, setPacks] = useState<ModpackSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -214,6 +220,7 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
 
   return (
     <div className="page">
+      {!bare && (
       <header className="page-header">
         <div>
           <h1>Сборки</h1>
@@ -228,6 +235,18 @@ export default function ModpacksPage({ onInstanceCreated }: { onInstanceCreated?
           </button>
         </div>
       </header>
+      )}
+
+      {bare && (
+        <div className="install-actions" style={{ marginBottom: '14px' }}>
+          <button type="button" className="button button--ghost button--sm" onClick={handleImport}>
+            Импорт .mrpack
+          </button>
+          <button type="button" className="button button--primary button--sm" onClick={() => setShowCreate((v) => !v)}>
+            {showCreate ? 'Отмена' : 'Новая сборка'}
+          </button>
+        </div>
+      )}
 
       {error && <p className="notice notice--error">{error}</p>}
       {notice && <p className="notice notice--ok">{notice}</p>}

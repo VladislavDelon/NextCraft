@@ -72,8 +72,8 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
       <div className="page">
         <EmptyState
           title="Сборка не выбрана"
-          description="Откройте карточку сборки на экране «Мои сборки», чтобы управлять её данными."
-          actionLabel="К сборкам"
+          description="Откройте карточку профиля на экране «Профили», чтобы управлять её данными."
+          actionLabel="К профилям"
           onAction={onBack}
         />
       </div>
@@ -125,7 +125,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
           </span>
           <span className="badge badge--status">{STATUS_LABELS[current.status]}</span>
           <button type="button" className="button button--ghost" onClick={onBack}>
-            ← К сборкам
+            ← К профилям
           </button>
         </div>
       </header>

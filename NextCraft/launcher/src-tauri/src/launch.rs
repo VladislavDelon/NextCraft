@@ -764,7 +764,12 @@ impl LaunchManager {
             memory_mb,
             session,
         )?;
-        self.spawn_tracked(instance_id, &plan)
+        let info = self.spawn_tracked(instance_id, &plan)?;
+        crate::branding::brand_game_window(
+            info.pid,
+            &format!("NextCraft — Minecraft {}", mc_version),
+        );
+        Ok(info)
     }
 
     pub fn status(&self, instance_id: &str) -> Option<GameStatus> {

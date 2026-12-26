@@ -1,0 +1,57 @@
+/* NextCraft design tokens — Premium Dark Game UI */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #0b0d12;
+  --bg-soft: #10131a;
+  --panel: #12151d;
+  --card: #181c26;
+  --card-hover: #1e2330;
+  --card-2: #1a1e29;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-accent: rgba(52, 211, 153, 0.45);
+
+  /* Text */
+  --text: #e8eaf0;
+  --muted: #9aa3b2;
+  --faint: #6b7385;
+
+  /* Accent — NextCraft mint */
+  --accent: #34d399;
+  --accent-2: #6ee7b7;
+  --accent-strong: #10b981;
+  --accent-soft: rgba(52, 211, 153, 0.1);
+  --accent-glow: rgba(52, 211, 153, 0.22);
+
+  /* Secondary accents */
+  --info: #38bdf8;
+  --info-soft: rgba(56, 189, 248, 0.1);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.1);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.1);
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.12);
+  --engine: #a78bfa;
+  --engine-soft: rgba(167, 139, 250, 0.12);
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 20px;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 60px rgba(0, 0, 0, 0.55);
+
+  /* Typography */
+  --font-sans: "Inter Variable", Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 160ms;
+}

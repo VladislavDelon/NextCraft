@@ -6,7 +6,7 @@ interface Props {
   onBack: () => void;
 }
 
-const STEPS = ['Название', 'Тип сборки', 'Параметры', 'Подтверждение'] as const;
+const STEPS = ['Название', 'Тип игры', 'Параметры', 'Подтверждение'] as const;
 const FALLBACK_VERSIONS = ['1.21.1', '1.20.1', '1.19.4'];
 const LOADER_MC_VERSION = '1.21.1';
 const LOADER_OPTIONS: { value: LoaderType; label: string }[] = [
@@ -124,11 +124,11 @@ export default function NewInstancePage({ onBack }: Props) {
     <div className="page page--narrow">
       <header className="page-header">
         <div>
-          <h1>Новая сборка</h1>
+          <h1>Новый профиль</h1>
           <p className="muted">Создание изолированного игрового профиля. Установка файлов — на следующих этапах.</p>
         </div>
         <button type="button" className="button button--ghost" onClick={onBack}>
-          ← К сборкам
+          ← К профилям
         </button>
       </header>
 
@@ -147,7 +147,7 @@ export default function NewInstancePage({ onBack }: Props) {
       <div className="panel form">
         {step === 1 && (
           <div className="field">
-            <label htmlFor="instance-name">Название сборки</label>
+            <label htmlFor="instance-name">Название профиля</label>
             <input
               id="instance-name"
               className="input"
@@ -342,7 +342,7 @@ export default function NewInstancePage({ onBack }: Props) {
               onClick={handleCreate}
               disabled={creating}
             >
-              {creating ? 'Создание…' : 'Создать сборку'}
+              {creating ? 'Создание…' : 'Создать профиль'}
             </button>
           )}
         </div>

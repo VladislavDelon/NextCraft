@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from '../api';
+import { toastOk } from './Toast';
 import type { AuthStatus, GameDiagnostics, GameStatus, Instance } from '../types';
 
 interface Props {
@@ -107,6 +108,17 @@ export default function LaunchPanel({ instance }: Props) {
     setLaunchBusy(true);
     api
       .launchGame(instance.id)
+      .then(() => {
+        try {
+          localStorage.setItem(
+            'nc:last_launch',
+            JSON.stringify({ instanceId: instance.id, name: instance.name, at: Date.now() }),
+          );
+        } catch {
+          /* ignore */
+        }
+        toastOk(`Запущено: ${instance.name}`);
+      })
       .then(() => api.gameStatus(instance.id))
       .then((status) => {
         if (status) setGame(status);

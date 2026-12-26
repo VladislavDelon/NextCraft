@@ -1,4 +1,14 @@
-export type View = 'instances' | 'new' | 'manage' | 'settings' | 'mods' | 'modpacks' | 'engine';
+export type View =
+  | 'home'
+  | 'profiles'
+  | 'vanilla'
+  | 'modded'
+  | 'engine'
+  | 'settings'
+  | 'java'
+  | 'diagnostics'
+  | 'new'
+  | 'manage';
 
 export type GameType = 'minecraft_original' | 'nextcraft_engine';
 export type LoaderType = 'vanilla' | 'neoforge' | 'fabric';

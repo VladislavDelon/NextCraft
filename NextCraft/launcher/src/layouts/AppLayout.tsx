@@ -1,5 +1,16 @@
 import type { ReactNode } from 'react';
 import Logo from '../components/Logo';
+import {
+  IconCoffee,
+  IconCube,
+  IconEngine,
+  IconGear,
+  IconGrid,
+  IconHome,
+  IconLayers,
+  IconPulse,
+} from '../components/Icons';
+import { ToastHost } from '../components/Toast';
 import type { AppInfo, View } from '../types';
 
 interface Props {
@@ -12,13 +23,38 @@ interface Props {
   children: ReactNode;
 }
 
-const NAV: { id: View; label: string }[] = [
-  { id: 'instances', label: 'Мои сборки' },
-  { id: 'engine', label: 'NextCraft Engine' },
-  { id: 'mods', label: 'Моды' },
-  { id: 'modpacks', label: 'Сборки' },
-  { id: 'new', label: 'Новая сборка' },
-  { id: 'settings', label: 'Настройки' },
+interface NavEntry {
+  id: View;
+  label: string;
+  icon: (p: { size?: number }) => ReactNode;
+}
+
+interface NavGroup {
+  label?: string;
+  items: NavEntry[];
+}
+
+const NAV: NavGroup[] = [
+  {
+    items: [{ id: 'home', label: 'Главная', icon: IconHome }],
+  },
+  {
+    label: 'Игры',
+    items: [
+      { id: 'profiles', label: 'Профили', icon: IconLayers },
+      { id: 'vanilla', label: 'Vanilla', icon: IconCube },
+      { id: 'modded', label: 'Modded', icon: IconGrid },
+      { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
+    ],
+  },
+  {
+    label: 'Система',
+    items: [
+      { id: 'java', label: 'Java', icon: IconCoffee },
+      { id: 'diagnostics', label: 'Диагностика', icon: IconPulse },
+      { id: 'settings', label: 'Настройки', icon: IconGear },
+    ],
+  },
 ];
 
 export default function AppLayout({
@@ -37,22 +73,30 @@ export default function AppLayout({
           <Logo />
         </div>
         <nav className="sidebar__nav">
-          {NAV.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav__item ${active === item.id ? 'nav__item--active' : ''}`}
-              onClick={() => onNavigate(item.id)}
-            >
-              {item.label}
-            </button>
+          {NAV.map((group, gi) => (
+            <div key={gi} className="nav__group-wrap">
+              {group.label && <div className="nav__group">{group.label}</div>}
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav__item ${active === item.id ? 'nav__item--active' : ''}`}
+                  onClick={() => onNavigate(item.id)}
+                >
+                  {item.icon({})}
+                  {item.label}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
         <div className="sidebar__footer">
           {appInfo ? (
             <div className="sidebar__meta">
-              <span>{appInfo.name}</span>
-              <span>v{appInfo.appVersion}</span>
+              <span style={{ fontWeight: 700, letterSpacing: '0.08em', fontSize: '0.78rem' }}>
+                NEXTCRAFT
+              </span>
+              <span className="muted">v{appInfo.appVersion}</span>
               {accountLabel && (
                 <span className={`badge ${accountIsGuest ? 'badge--status' : 'badge--ok'}`}>
                   {accountLabel}
@@ -68,6 +112,7 @@ export default function AppLayout({
         {backendError && <div className="backend-error">Backend: {backendError}</div>}
         {children}
       </main>
+      <ToastHost />
     </div>
   );
 }

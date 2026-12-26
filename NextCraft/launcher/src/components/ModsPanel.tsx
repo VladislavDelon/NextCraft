@@ -59,7 +59,7 @@ export default function ModsPanel({ instance, onOpenCatalog }: Props) {
   if (isVanilla) {
     return (
       <div className="notice">
-        Vanilla-профиль не поддерживает моды. Создайте сборку с NeoForge или Fabric, чтобы управлять модами.
+        Vanilla-профиль не поддерживает моды. Создайте профиль с NeoForge или Fabric, чтобы управлять модами.
       </div>
     );
   }

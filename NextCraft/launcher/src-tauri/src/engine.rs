@@ -442,6 +442,10 @@ impl EngineManager {
                 log_path: log_path.clone(),
             },
         );
+        crate::branding::brand_game_window(
+            pid,
+            &format!("NextCraft Engine — {}", name),
+        );
         Ok(EngineLaunchInfo {
             world: name,
             pid,

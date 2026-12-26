@@ -21,7 +21,7 @@ function formatDownloads(n: number): string {
   return String(n);
 }
 
-export default function ModsPage() {
+export default function ModsPage({ bare = false }: { bare?: boolean }) {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [instanceId, setInstanceId] = useState('');
   const [query, setQuery] = useState('');
@@ -138,12 +138,14 @@ export default function ModsPage() {
 
   return (
     <div className="page">
+      {!bare && (
       <header className="page-header">
         <div>
           <h1>Каталог модов</h1>
           <p className="muted">Modrinth · только моды, совместимые с выбранной сборкой</p>
         </div>
       </header>
+      )}
 
       {mcInstances.length === 0 ? (
         <div className="notice">
