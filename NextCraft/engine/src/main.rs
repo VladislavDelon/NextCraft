@@ -99,6 +99,12 @@ fn main() {
         }
     };
 
+    // Portable data layout under <data-root>: worlds/ saves/ config/
+    // assets/ logs/ backups/ — everything stays inside the launcher folder.
+    for sub in ["worlds", "saves", "config", "assets", "logs", "backups"] {
+        let _ = std::fs::create_dir_all(cli.data_root.join(sub));
+    }
+
     println!("NextCraft Engine 0.1.0 (stage L8 prototype)");
     println!("  data root:      {}", cli.data_root.display());
     println!("  world:          {}", cli.world);
