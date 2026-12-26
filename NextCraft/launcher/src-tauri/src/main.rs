@@ -60,6 +60,36 @@ fn main() {
     auth_manager.restore();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .setup(|app| {
+            use tauri::Manager;
+            // The window-state plugin restores geometry asynchronously; once it
+            // has settled, guarantee the window sits on a visible monitor.
+            if let Some(window) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    let Ok(pos) = window.outer_position() else { return };
+                    let Ok(size) = window.outer_size() else { return };
+                    let visible = window
+                        .available_monitors()
+                        .map(|monitors| {
+                            monitors.iter().any(|m| {
+                                let area = m.work_area();
+                                pos.x < area.position.x + area.size.width as i32
+                                    && pos.x + size.width as i32
+                                        > area.position.x
+                                    && pos.y < area.position.y + area.size.height as i32
+                                    && pos.y + size.height as i32 > area.position.y
+                            })
+                        })
+                        .unwrap_or(true);
+                    if !visible {
+                        let _ = window.center();
+                    }
+                });
+            }
+            Ok(())
+        })
         .manage(installer::InstallManager::new(data_root.clone()))
         .manage(launch::LaunchManager::new(data_root.clone()))
         .manage(engine::EngineManager::new())

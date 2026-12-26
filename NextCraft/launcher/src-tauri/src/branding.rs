@@ -19,8 +19,6 @@ const ICON_ICO: &[u8] = include_bytes!("../icons/icon.ico");
 
 const POLL_INTERVAL: Duration = Duration::from_millis(700);
 const FIND_TIMEOUT: Duration = Duration::from_secs(300);
-const REAPPLY_WINDOW: Duration = Duration::from_secs(30);
-const REAPPLY_EVERY: Duration = Duration::from_secs(3);
 
 /// Starts branding `pid`'s visible window in the background.
 pub fn brand_game_window(pid: u32, title: &str) {
@@ -37,29 +35,15 @@ pub fn brand_game_window(pid: u32, title: &str) {
 fn brand_loop(pid: u32, title: &str) {
     let deadline = Instant::now() + FIND_TIMEOUT;
     let icon_path = ensure_icon_file();
-    let mut branded_at: Option<Instant> = None;
-    let mut last_apply: Option<Instant> = None;
 
     while Instant::now() < deadline {
         let hwnds = find_windows_by_pid(pid);
-        if !hwnds.is_empty() {
-            let now = Instant::now();
-            let should_apply = match (branded_at, last_apply) {
-                (None, _) => true,
-                (Some(first), Some(last)) => {
-                    now.duration_since(first) < REAPPLY_WINDOW
-                        && now.duration_since(last) >= REAPPLY_EVERY
-                }
-                _ => false,
-            };
-            if should_apply {
-                for hwnd in &hwnds {
-                    apply_branding(*hwnd, title, icon_path.as_deref());
-                }
-                if branded_at.is_none() {
-                    branded_at = Some(now);
-                }
-                last_apply = Some(now);
+        for hwnd in hwnds {
+            // Minecraft (LWJGL/GLFW) and the Engine set their own titles,
+            // sometimes well after the window first appears. Re-apply
+            // whenever the current title differs from the branded one.
+            if window_title(hwnd) != title {
+                apply_branding(hwnd, title, icon_path.as_deref());
             }
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -102,6 +86,50 @@ fn find_windows_by_pid(pid: u32) -> Vec<*mut std::ffi::c_void> {
         EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM);
     }
     ctx.hwnds
+}
+
+/// Asks the process's visible top-level window to close gracefully
+/// (WM_CLOSE), giving the app a chance to save state before termination.
+/// No-op on non-Windows or when no window is found.
+pub fn request_window_close(pid: u32) {
+    for hwnd in find_windows_by_pid(pid) {
+        close_window(hwnd);
+    }
+}
+
+#[cfg(windows)]
+fn close_window(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    unsafe {
+        PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn close_window(_hwnd: *mut std::ffi::c_void) {}
+
+#[cfg(windows)]
+fn window_title(hwnd: *mut std::ffi::c_void) -> String {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd as HWND);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = GetWindowTextW(hwnd as HWND, buf.as_mut_ptr(), buf.len() as i32);
+        if n <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
+#[cfg(not(windows))]
+fn window_title(_hwnd: *mut std::ffi::c_void) -> String {
+    String::new()
 }
 
 #[cfg(not(windows))]

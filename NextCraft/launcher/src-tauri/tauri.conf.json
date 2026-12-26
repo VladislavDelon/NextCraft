@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "NextCraft Launcher",
-        "width": 1260,
-        "height": 792,
-        "minWidth": 1024,
-        "minHeight": 640,
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1000,
+        "minHeight": 650,
         "resizable": true,
         "fullscreen": false,
         "center": true

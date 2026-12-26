@@ -28,6 +28,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 keyring = "3"
 toml = "0.8"
 tauri-plugin-dialog = "2"
+tauri-plugin-window-state = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

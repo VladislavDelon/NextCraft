@@ -533,8 +533,25 @@ impl EngineManager {
         let mut map = self.inner.lock().expect("engine lock");
         match map.get_mut(&name) {
             Some(proc_) => {
-                let _ = proc_.child.kill();
-                let status = proc_.child.wait().ok();
+                // Graceful first: WM_CLOSE lets the engine run its shutdown
+                // path (world.save_all + player state). Fall back to kill.
+                crate::branding::request_window_close(proc_.pid);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mut status = None;
+                while std::time::Instant::now() < deadline {
+                    match proc_.child.try_wait() {
+                        Ok(Some(exit)) => {
+                            status = Some(exit);
+                            break;
+                        }
+                        Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                        Err(_) => break,
+                    }
+                }
+                if status.is_none() {
+                    let _ = proc_.child.kill();
+                    status = proc_.child.wait().ok();
+                }
                 if let Ok(root) = crate::users::active_user_root().or_else(|_| crate::paths::data_root()) {
                     crate::sessions::record_end(
                         &root,

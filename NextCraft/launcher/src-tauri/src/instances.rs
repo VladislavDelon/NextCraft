@@ -23,6 +23,9 @@ pub enum GameType {
 #[serde(rename_all = "snake_case")]
 pub enum LoaderType {
     Vanilla,
+    /// Serialized as "neoforge" to match the frontend contract; "neo_forge"
+    /// is accepted as an alias for compatibility with older data files.
+    #[serde(rename = "neoforge", alias = "neo_forge")]
     NeoForge,
     Fabric,
 }
