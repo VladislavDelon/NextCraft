@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(test)]
 const SUPPORTED_VERSION: &str = "1.21.1";
 const LOG_FILE_NAME: &str = "nextcraft-launcher.log";
 const GRACEFUL_STOP_SECS: u64 = 8;
@@ -287,9 +288,7 @@ pub fn build_launch_plan(
         .minecraft_version
         .clone()
         .ok_or_else(|| "instance has no minecraft_version".to_string())?;
-    if mc_version != SUPPORTED_VERSION {
-        return Err(format!("launch supports only Minecraft {SUPPORTED_VERSION}"));
-    }
+    minecraft::validate_version_id(&mc_version)?;
     let profile_id = profile_id_for(instance)?;
     // NeoForge launches through its own profile jar (patched client copy)
     // placed last on the classpath. Fabric has no profile jar — the official
@@ -743,9 +742,7 @@ impl LaunchManager {
             .minecraft_version
             .clone()
             .ok_or_else(|| "instance has no minecraft_version".to_string())?;
-        if mc_version != SUPPORTED_VERSION {
-            return Err(format!("launch supports only Minecraft {SUPPORTED_VERSION}"));
-        }
+        minecraft::validate_version_id(&mc_version)?;
         if let Some(slot) = self.slot(instance_id) {
             let guard = slot.lock().expect("slot lock");
             if guard.state == ProcState::Running {

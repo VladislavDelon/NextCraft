@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { createInstance, fabricLoaderVersions, neoforgeVersions } from '../api';
+import { createInstance, fabricLoaderVersions, minecraftVersions, neoforgeVersions } from '../api';
 import type { CreateInstanceInput, GameType, LoaderType } from '../types';
 
 interface Props {
@@ -7,7 +7,8 @@ interface Props {
 }
 
 const STEPS = ['Название', 'Тип сборки', 'Параметры', 'Подтверждение'] as const;
-const MINECRAFT_VERSIONS = ['1.21.1', '1.20.1', '1.19.4'];
+const FALLBACK_VERSIONS = ['1.21.1', '1.20.1', '1.19.4'];
+const LOADER_MC_VERSION = '1.21.1';
 const LOADER_OPTIONS: { value: LoaderType; label: string }[] = [
   { value: 'vanilla', label: 'Vanilla' },
   { value: 'neoforge', label: 'NeoForge' },
@@ -33,11 +34,26 @@ export default function NewInstancePage({ onBack }: Props) {
   const [loaderType, setLoaderType] = useState<LoaderType>('neoforge');
   const [loaderVersion, setLoaderVersion] = useState('21.1.268');
   const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
+  const [mcVersions, setMcVersions] = useState<string[]>(FALLBACK_VERSIONS);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loaderVersionsSupported =
-    minecraftVersion === '1.21.1' && (loaderType === 'neoforge' || loaderType === 'fabric');
+    minecraftVersion === LOADER_MC_VERSION && (loaderType === 'neoforge' || loaderType === 'fabric');
+  const loaderUnsupportedForVersion =
+    loaderType !== 'vanilla' && minecraftVersion !== LOADER_MC_VERSION;
+
+  useEffect(() => {
+    let alive = true;
+    minecraftVersions()
+      .then((versions) => {
+        if (alive && versions.length > 0) setMcVersions(versions);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!loaderVersionsSupported) {
@@ -68,6 +84,7 @@ export default function NewInstancePage({ onBack }: Props) {
   const nameValid = name.trim().length > 0;
   const originalValid =
     minecraftVersion.trim().length > 0 &&
+    !loaderUnsupportedForVersion &&
     (loaderType === 'vanilla' || loaderVersion.trim().length > 0);
   const canNext = step === 1 ? nameValid : step === 3 ? isOriginal ? originalValid : true : true;
 
@@ -175,7 +192,7 @@ export default function NewInstancePage({ onBack }: Props) {
                 value={minecraftVersion}
                 onChange={(event) => setMinecraftVersion(event.target.value)}
               >
-                {MINECRAFT_VERSIONS.map((version) => (
+                {mcVersions.map((version) => (
                   <option key={version} value={version}>
                     {version}
                   </option>
@@ -229,6 +246,11 @@ export default function NewInstancePage({ onBack }: Props) {
               {loaderVersionsSupported && loaderVersions.length === 0 && (
                 <p className="field__hint">
                   Список версий {loaderType === 'neoforge' ? 'NeoForge' : 'Fabric'} недоступен — укажите версию вручную.
+                </p>
+              )}
+              {loaderUnsupportedForVersion && (
+                <p className="field__hint">
+                  NeoForge и Fabric пока поддерживаются только для Minecraft {LOADER_MC_VERSION}. Для других версий доступен Vanilla.
                 </p>
               )}
             </div>

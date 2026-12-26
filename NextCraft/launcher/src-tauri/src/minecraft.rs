@@ -59,6 +59,21 @@ pub fn fetch_version_manifest(agent: &Agent) -> Result<Value, String> {
     fetch_json(agent, VERSION_MANIFEST_URL, "version manifest")
 }
 
+/// Validates a Minecraft version id before it is used in URLs and paths.
+/// Accepts releases (`1.21.1`), snapshots (`24w14a`) and legacy ids
+/// (`1.7.10_pre4`); rejects anything that could escape a directory or URL.
+pub fn validate_version_id(version: &str) -> Result<(), String> {
+    let valid = !version.is_empty()
+        && version.len() <= 64
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !valid {
+        return Err(format!("invalid Minecraft version id: {version:?}"));
+    }
+    Ok(())
+}
+
 pub fn find_version_url(manifest: &Value, version: &str) -> Result<String, String> {
     let versions = manifest
         .get("versions")

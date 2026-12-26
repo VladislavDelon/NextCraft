@@ -286,11 +286,7 @@ impl InstallManager {
             .minecraft_version
             .clone()
             .ok_or_else(|| "instance has no minecraft_version".to_string())?;
-        if version != SUPPORTED_VERSION {
-            return Err(format!(
-                "Stage L4A supports only Minecraft {SUPPORTED_VERSION} Vanilla"
-            ));
-        }
+        minecraft::validate_version_id(&version)?;
 
         {
             let active_instances = self.inner.active_instances.lock().expect("active instances lock");
@@ -830,7 +826,13 @@ impl InstallManager {
         let version_key = self
             .state(job_id)
             .map(|state| state.version.clone())
-            .unwrap_or_else(|| SUPPORTED_VERSION.to_string());
+            .or_else(|| {
+                InstanceStore::new(self.instances_dir())
+                    .get(instance_id)
+                    .ok()
+                    .and_then(|instance| instance.minecraft_version)
+            })
+            .unwrap_or_default();
         self.finish_job(job_id, instance_id, &version_key, result);
     }
 
@@ -847,20 +849,27 @@ impl InstallManager {
 
     fn install_inner(&self, job_id: &str, instance_id: &str) -> Result<(), String> {
         let client = build_agent(300);
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        let mc_version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+        minecraft::validate_version_id(&mc_version)?;
 
         self.update_state(job_id, |state| {
             state.stage = "metadata".to_string();
             state.current = "Fetching version manifest".to_string();
         });
         let manifest = minecraft::fetch_version_manifest(&client)?;
-        let version_url = minecraft::find_version_url(&manifest, SUPPORTED_VERSION)?;
+        let version_url = minecraft::find_version_url(&manifest, &mc_version)?;
         let version_json = minecraft::fetch_version_json(&client, &version_url)?;
 
-        let version_dir = self.versions_dir(SUPPORTED_VERSION);
+        let version_dir = self.versions_dir(&mc_version);
         fs::create_dir_all(&version_dir)
             .map_err(|error| format!("failed to create {}: {error}", version_dir.display()))?;
         fs::write(
-            version_dir.join(format!("{SUPPORTED_VERSION}.json")),
+            version_dir.join(format!("{mc_version}.json")),
             serde_json::to_vec_pretty(&version_json)
                 .map_err(|error| format!("failed to serialize version json: {error}"))?,
         )
@@ -910,7 +919,7 @@ impl InstallManager {
             state.bytes_done = 0;
             state.percent = 0.0;
         });
-        let natives_dir = self.natives_dir(SUPPORTED_VERSION);
+        let natives_dir = self.natives_dir(&mc_version);
         for (index, artifact) in artifacts.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".to_string());
@@ -990,15 +999,14 @@ impl InstallManager {
             state.stage = "verify".to_string();
             state.current = "Verifying installed files".to_string();
         });
-        self.verify_installed_files(SUPPORTED_VERSION)?;
+        self.verify_installed_files(&mc_version)?;
 
         self.update_state(job_id, |state| {
             state.stage = "done".to_string();
             state.current = "Installed".to_string();
             state.percent = 100.0;
-            state.result = Some(format!("Minecraft {SUPPORTED_VERSION} Vanilla installed"));
+            state.result = Some(format!("Minecraft {mc_version} Vanilla installed"));
         });
-        let _ = instance_id;
         Ok(())
     }
 
@@ -1670,15 +1678,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_install_for_unsupported_version() {
+    fn rejects_install_for_invalid_version() {
         let temp = tempfile::tempdir().unwrap();
         let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::Vanilla, "../evil"))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
+        let result = manager.start_minecraft_install(&instance.id);
+        assert!(result.unwrap_err().contains("invalid Minecraft version id"));
+    }
+
+    #[test]
+    fn accepts_any_manifest_version_for_vanilla_install() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        // Non-1.21.1 releases are valid: the install job is accepted and the
+        // actual version resolution happens against the official manifest.
         let instance = store
             .create(original_input(LoaderType::Vanilla, "1.20.1"))
             .unwrap();
         let manager = InstallManager::new(temp.path().to_path_buf());
-        let result = manager.start_minecraft_install(&instance.id);
-        assert!(result.unwrap_err().contains("supports only Minecraft 1.21.1"));
+        let job = manager.start_minecraft_install(&instance.id);
+        assert!(job.is_ok(), "expected install job, got {job:?}");
+        manager.cancel(&job.unwrap());
     }
 
     #[test]
@@ -1718,6 +1741,51 @@ mod smoke_tests {
             java.iter().any(|item| item.compatible),
             "expected at least one compatible Java 21, found: {java:?}"
         );
+
+        let job = manager.start_minecraft_install(&instance.id).unwrap();
+        let started = Instant::now();
+        loop {
+            let state = manager.status(&job).expect("job state");
+            eprintln!(
+                "stage={} current={} {}/{} {:.1}%",
+                state.stage, state.current, state.done, state.total, state.percent
+            );
+            if state.status != JobStatus::Running {
+                assert_eq!(
+                    state.status,
+                    JobStatus::Done,
+                    "install failed: {:?}",
+                    state.error
+                );
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(2400) {
+                panic!("install timed out");
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+
+        let report = manager.verify_instance(&instance.id).unwrap();
+        assert!(
+            report.ok,
+            "verify failed: missing={} corrupt={} checked={}",
+            report.missing,
+            report.corrupt,
+            report.checked
+        );
+        let stored = store.get(&instance.id).unwrap();
+        assert_eq!(stored.status, InstanceStatus::Installed);
+    }
+
+    #[test]
+    #[ignore]
+    fn real_vanilla_1_20_1_install_smoke() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = InstanceStore::new(temp.path().join("instances"));
+        let instance = store
+            .create(original_input(LoaderType::Vanilla, "1.20.1"))
+            .unwrap();
+        let manager = InstallManager::new(temp.path().to_path_buf());
 
         let job = manager.start_minecraft_install(&instance.id).unwrap();
         let started = Instant::now();
