@@ -109,7 +109,7 @@ export default function HomePage({ onNavigate }: Props) {
 
   const quickSlots = useMemo(() => {
     const sorted = [...mcInstances].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-    return sorted.slice(0, 4);
+    return sorted.slice(0, 3);
   }, [mcInstances]);
 
   const refresh = useCallback(() => {
@@ -202,7 +202,7 @@ export default function HomePage({ onNavigate }: Props) {
     () =>
       [...mcWorlds]
         .sort((a, b) => (b.last_saved_at ?? '').localeCompare(a.last_saved_at ?? ''))
-        .slice(0, 4),
+        .slice(0, 3),
     [mcWorlds],
   );
 
