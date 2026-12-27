@@ -108,6 +108,23 @@ select {
   height: 26px;
 }
 
+.logo__text {
+  display: flex;
+  align-items: baseline;
+  letter-spacing: 0.12em;
+}
+
+.logo__text--white {
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.logo__text--teal {
+  color: #34d399;
+  font-weight: 800;
+  text-shadow: 0 0 12px rgba(52, 211, 153, 0.4);
+}
+
 .sidebar__nav {
   display: flex;
   flex-direction: column;
@@ -2424,6 +2441,12 @@ select {
     url('/brand-bg.svg');
   background-size: cover, cover, cover;
   background-position: center;
+  animation: brand-bg-shift 20s ease-in-out infinite alternate;
+}
+
+@keyframes brand-bg-shift {
+  0% { background-position: center center; }
+  100% { background-position: 2% 2%; }
 }
 
 .hero::before {
@@ -2444,6 +2467,7 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .hero { animation: none; }
   .hero::before { animation: none; }
 }
 

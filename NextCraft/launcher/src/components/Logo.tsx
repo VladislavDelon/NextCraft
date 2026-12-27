@@ -7,7 +7,12 @@ export default function Logo({ compact = false }: { compact?: boolean }) {
         <span className="logo-glow" aria-hidden="true" />
         <img src={logoUrl} alt="NextCraft" />
       </span>
-      {!compact && <span>NEXTCRAFT</span>}
+      {!compact && (
+        <span className="logo__text">
+          <span className="logo__text--white">NEXT</span>
+          <span className="logo__text--teal">CRAFT</span>
+        </span>
+      )}
     </div>
   );
 }

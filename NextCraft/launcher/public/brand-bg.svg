@@ -1,33 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
   <defs>
-    <radialGradient id="bg1" cx="18%" cy="12%" r="55%">
-      <stop offset="0" stop-color="#0d3b34" stop-opacity="0.85"/>
-      <stop offset="0.55" stop-color="#0a2a26" stop-opacity="0.35"/>
-      <stop offset="1" stop-color="#0b0d12" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="bg2" cx="85%" cy="30%" r="50%">
-      <stop offset="0" stop-color="#134e4a" stop-opacity="0.7"/>
-      <stop offset="0.6" stop-color="#0c3431" stop-opacity="0.3"/>
-      <stop offset="1" stop-color="#0b0d12" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="bg3" cx="55%" cy="95%" r="60%">
-      <stop offset="0" stop-color="#0f766e" stop-opacity="0.45"/>
-      <stop offset="0.6" stop-color="#115e59" stop-opacity="0.15"/>
-      <stop offset="1" stop-color="#0b0d12" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6ee7b7" stop-opacity="0.10"/>
-      <stop offset="0.5" stop-color="#34d399" stop-opacity="0.04"/>
-      <stop offset="1" stop-color="#2dd4bf" stop-opacity="0.08"/>
+    <linearGradient id="stripe-gradient" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0d12"/>
+      <stop offset="50%" stop-color="#0d1f1a"/>
+      <stop offset="100%" stop-color="#0b0d12"/>
     </linearGradient>
-    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
-      <path d="M48 0H0V48" fill="none" stroke="#6ee7b7" stroke-opacity="0.05" stroke-width="1"/>
+    <linearGradient id="glow-gradient" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.3"/>
+      <stop offset="50%" stop-color="#10b981" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.3"/>
+    </linearGradient>
+    <filter id="glow-filter">
+      <feGaussianBlur stdDeviation="4" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <pattern id="diagonal-stripes" width="60" height="60" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="60" height="60" fill="url(#stripe-gradient)"/>
+      <line x1="0" y1="30" x2="60" y2="30" stroke="#34d399" stroke-width="2" stroke-opacity="0.15"/>
+      <line x1="30" y1="0" x2="30" y2="60" stroke="#34d399" stroke-width="2" stroke-opacity="0.15"/>
     </pattern>
+    <radialGradient id="spot1" cx="20%" cy="20%" r="40%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#0b0d12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spot2" cx="80%" cy="70%" r="35%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#0b0d12" stop-opacity="0"/>
+    </radialGradient>
   </defs>
   <rect width="1600" height="900" fill="#0b0d12"/>
-  <rect width="1600" height="900" fill="url(#grid)"/>
-  <rect width="1600" height="900" fill="url(#bg1)"/>
-  <rect width="1600" height="900" fill="url(#bg2)"/>
-  <rect width="1600" height="900" fill="url(#bg3)"/>
-  <rect width="1600" height="900" fill="url(#sheen)"/>
+  <rect width="1600" height="900" fill="url(#diagonal-stripes)"/>
+  <rect width="1600" height="900" fill="url(#spot1)" filter="url(#glow-filter)"/>
+  <rect width="1600" height="900" fill="url(#spot2)" filter="url(#glow-filter)"/>
+  <rect width="1600" height="900" fill="url(#glow-gradient)" opacity="0.4"/>
 </svg>
