@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { IconFolder, IconPlay, IconRefresh, IconTrash } from '../components/Icons';
+import { IconPlay, IconRefresh } from '../components/Icons';
 import Modal from '../components/Modal';
 import { toastError, toastOk } from '../components/Toast';
 import {
@@ -83,7 +83,7 @@ const LOADER_LABELS: Record<string, string> = {
 // ---------------------------------------------------------------------------
 
 interface Props {
-  onNavigate: (view: 'manage' | 'profiles' | 'engine', instance?: Instance | null) => void;
+  onNavigate: (view: 'manage' | 'games', instance?: Instance | null) => void;
 }
 
 type WorldKind = 'all' | 'vanilla' | 'modded' | 'engine';
@@ -294,7 +294,7 @@ export default function WorldsPage({ onNavigate }: Props) {
             <button
               type="button"
               className="button button--primary"
-              onClick={() => onNavigate('profiles')}
+              onClick={() => onNavigate('games')}
             >
               К конфигурациям
             </button>
@@ -322,7 +322,7 @@ export default function WorldsPage({ onNavigate }: Props) {
                   <button
                     type="button"
                     className="button button--primary button--sm"
-                    onClick={() => onNavigate('engine')}
+                    onClick={() => onNavigate('games')}
                   >
                     <IconPlay size={13} /> Открыть Engine
                   </button>
@@ -370,39 +370,9 @@ export default function WorldsPage({ onNavigate }: Props) {
                     <button
                       type="button"
                       className="button button--ghost button--sm"
-                      onClick={() =>
-                        act(
-                          k,
-                          () => openWorldFolder(w.instance_id, w.world),
-                          'Папка мира открыта',
-                        )
-                      }
-                    >
-                      <IconFolder size={13} /> Папка
-                    </button>
-                    <button
-                      type="button"
-                      className="button button--ghost button--sm"
                       onClick={() => setDetail(w)}
                     >
-                      Подробнее
-                    </button>
-                    <button
-                      type="button"
-                      className="button button--ghost button--sm"
-                      disabled={busy === k}
-                      onClick={() => handleBackup(w)}
-                    >
-                      Бэкап
-                    </button>
-                    <button
-                      type="button"
-                      className="button button--ghost button--sm button--danger-text"
-                      disabled={busy === k || running}
-                      onClick={() => handleDelete(w)}
-                      title={running ? 'Игра запущена' : 'Удалить мир (создастся бэкап)'}
-                    >
-                      <IconTrash size={13} />
+                      ⋯
                     </button>
                   </div>
                 </div>

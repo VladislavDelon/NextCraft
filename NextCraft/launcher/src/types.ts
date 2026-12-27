@@ -1,18 +1,9 @@
 export type View =
   | 'home'
-  | 'profiles'
-  | 'vanilla'
-  | 'modded'
-  | 'catalog'
-  | 'packs'
-  | 'engine'
+  | 'games'
+  | 'mods'
   | 'worlds'
-  | 'stats'
-  | 'perf'
   | 'settings'
-  | 'java'
-  | 'diagnostics'
-  | 'users'
   | 'new'
   | 'manage';
 

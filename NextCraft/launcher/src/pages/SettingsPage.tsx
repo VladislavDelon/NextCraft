@@ -7,7 +7,6 @@ import type {
   GuestProfile,
   LegacyDataInfo,
   MigrationReport,
-  View,
 } from '../types';
 
 interface Props {
@@ -17,8 +16,17 @@ interface Props {
   onGuestChanged?: (profile: GuestProfile) => void;
   auth?: AuthStatus | null;
   onAuthChanged?: () => void;
-  onNavigate?: (view: View) => void;
 }
+
+type SettingsTab = 'general' | 'account' | 'java' | 'storage' | 'diagnostics';
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'general', label: 'Общие' },
+  { id: 'account', label: 'Аккаунт' },
+  { id: 'java', label: 'Java и память' },
+  { id: 'storage', label: 'Хранилище' },
+  { id: 'diagnostics', label: 'Диагностика' },
+];
 
 export default function SettingsPage({
   dataDir,
@@ -26,8 +34,8 @@ export default function SettingsPage({
   guest,
   onGuestChanged,
   auth,
-  onNavigate,
 }: Props) {
+  const [tab, setTab] = useState<SettingsTab>('general');
   const [ensuring, setEnsuring] = useState(false);
   const [guestName, setGuestNameValue] = useState('');
   const [guestSaving, setGuestSaving] = useState(false);
@@ -104,207 +112,212 @@ export default function SettingsPage({
       <header className="page-header">
         <div>
           <h1>Настройки</h1>
-          <p className="muted">Параметры Launcher. Файловые операции выполняются только через Rust backend.</p>
+          <p className="muted">Параметры Launcher и системы.</p>
         </div>
       </header>
 
-      <SectionCard
-        title="Аккаунт"
-        description="Локальная учётная запись NextCraft управляется в разделе «Учётная запись»: вход, переключение пользователей, пароли. Имя гостя ниже — это имя игрока внутри игры."
-      >
-        <div className="settings-list">
-          {onNavigate && (
-            <div className="settings-row">
-              <span />
-              <button
-                type="button"
-                className="button button--primary button--sm"
-                onClick={() => onNavigate('users')}
-              >
-                Открыть учётную запись
-              </button>
+      <div className="tabs">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`tab ${tab === t.id ? 'tab--active' : ''}`}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'general' && (
+        <>
+          <SectionCard title="Общие" description="Язык и базовые параметры интерфейса.">
+            <div className="settings-list">
+              <label className="settings-row">
+                <span>Язык</span>
+                <select className="select select--sm" disabled>
+                  <option>Русский</option>
+                  <option>English</option>
+                </select>
+              </label>
+              <label className="settings-row">
+                <span>Тема</span>
+                <select className="select select--sm" defaultValue="dark">
+                  <option value="dark">Тёмная</option>
+                </select>
+              </label>
             </div>
-          )}
-          <div className="settings-row">
-            <span>Режим</span>
-            <span className="mono">
-              {auth?.phase === 'signed_in' && auth.profile
-                ? `Microsoft: ${auth.profile.name}`
-                : 'Гостевой режим'}
-            </span>
+          </SectionCard>
+
+          <SectionCard title="Внешний вид" description="Акценты и плотность интерфейса.">
+            <div className="settings-list">
+              <label className="settings-row">
+                <span>Акцент</span>
+                <select className="select select--sm" disabled>
+                  <option>NextCraft Blue</option>
+                </select>
+              </label>
+              <label className="settings-row">
+                <span>Анимации</span>
+                <input type="checkbox" defaultChecked disabled />
+              </label>
+            </div>
+          </SectionCard>
+        </>
+      )}
+
+      {tab === 'account' && (
+        <SectionCard
+          title="Аккаунт"
+          description="Локальная учётная запись NextCraft и Microsoft Authentication."
+        >
+          <div className="settings-list">
+            <div className="settings-row">
+              <span>Режим</span>
+              <span className="mono">
+                {auth?.phase === 'signed_in' && auth.profile
+                  ? `Microsoft: ${auth.profile.name}`
+                  : 'Гостевой режим'}
+              </span>
+            </div>
+            {auth?.phase !== 'signed_in' && (
+              <>
+                <div className="settings-row">
+                  <span>Имя гостя</span>
+                  <input
+                    className="input input--sm"
+                    style={{ maxWidth: '220px' }}
+                    value={guestName}
+                    onChange={(e) => setGuestNameValue(e.target.value)}
+                    placeholder="Player"
+                  />
+                </div>
+                <div className="settings-row">
+                  <span />
+                  <button
+                    type="button"
+                    className="button button--ghost"
+                    onClick={handleSaveGuest}
+                    disabled={guestSaving || guestName.trim().length === 0}
+                  >
+                    {guestSaving ? 'Сохранение…' : 'Сохранить имя'}
+                  </button>
+                </div>
+                {guestMessage && <p className="notice notice--ok">{guestMessage}</p>}
+                {guestError && <p className="notice notice--error">{guestError}</p>}
+                <p className="muted">
+                  Игровой профиль хранится в data/guest.json. Вход через Microsoft остаётся доступным
+                  в карточке сборки Minecraft Original.
+                </p>
+              </>
+            )}
           </div>
-          {auth?.phase !== 'signed_in' && (
-            <>
+        </SectionCard>
+      )}
+
+      {tab === 'java' && (
+        <SectionCard
+          title="Java и производительность"
+          description="Детект и установка Java, режимы памяти AUTO/MANUAL и системная информация."
+        >
+          <div className="settings-list">
+            <p className="muted">Java Runtime и настройка памяти сейчас доступны через отдельные страницы. В будущем они будут интегрированы сюда.</p>
+          </div>
+        </SectionCard>
+      )}
+
+      {tab === 'storage' && (
+        <>
+          <SectionCard
+            title="Папки"
+            description="Portable data directory: папка data рядом с исполняемым файлом лаунчера. Все игровые данные (Java, версии, библиотеки, assets, моды, миры, логи) хранятся внутри неё — лаунчер можно переносить на другой диск или компьютер."
+          >
+            <div className="settings-list">
               <div className="settings-row">
-                <span>Имя гостя</span>
-                <input
-                  className="input input--sm"
-                  style={{ maxWidth: '220px' }}
-                  value={guestName}
-                  onChange={(e) => setGuestNameValue(e.target.value)}
-                  placeholder="Player"
-                />
+                <span>Data dir</span>
+                <span className="mono">{dataDir ? dataDir.path : 'Загрузка…'}</span>
+              </div>
+              <div className="settings-row">
+                <span>Существует</span>
+                <span className="mono">{dataDir ? (dataDir.exists ? 'да' : 'нет') : '—'}</span>
               </div>
               <div className="settings-row">
                 <span />
-                <button
-                  type="button"
-                  className="button button--ghost"
-                  onClick={handleSaveGuest}
-                  disabled={guestSaving || guestName.trim().length === 0}
-                >
-                  {guestSaving ? 'Сохранение…' : 'Сохранить имя'}
+                <button type="button" className="button button--primary" onClick={handleEnsure} disabled={ensuring}>
+                  {ensuring ? 'Создание…' : 'Создать структуру данных'}
                 </button>
               </div>
-              {guestMessage && <p className="notice notice--ok">{guestMessage}</p>}
-              {guestError && <p className="notice notice--error">{guestError}</p>}
-              <p className="muted">
-                Игровой профиль хранится в data/guest.json. Вход через Microsoft остаётся доступным
-                в карточке сборки Minecraft Original.
-              </p>
-            </>
-          )}
-        </div>
-      </SectionCard>
-
-      <SectionCard title="Общие" description="Язык и базовые параметры интерфейса.">
-        <div className="settings-list">
-          <label className="settings-row">
-            <span>Язык</span>
-            <select className="select select--sm" disabled>
-              <option>Русский</option>
-              <option>English</option>
-            </select>
-          </label>
-          <label className="settings-row">
-            <span>Тема</span>
-            <select className="select select--sm" defaultValue="dark">
-              <option value="dark">Тёмная</option>
-            </select>
-          </label>
-        </div>
-      </SectionCard>
-
-      <SectionCard title="Внешний вид" description="Акценты и плотность интерфейса.">
-        <div className="settings-list">
-          <label className="settings-row">
-            <span>Акцент</span>
-            <select className="select select--sm" disabled>
-              <option>NextCraft Blue</option>
-            </select>
-          </label>
-          <label className="settings-row">
-            <span>Анимации</span>
-            <input type="checkbox" defaultChecked disabled />
-          </label>
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        title="Java и производительность"
-        description="Детект и установка Java, режимы памяти AUTO/MANUAL и системная информация."
-      >
-        <div className="settings-list">
-          <div className="settings-row">
-            <span>Java Runtime</span>
-            <button
-              type="button"
-              className="button button--ghost button--sm"
-              onClick={() => onNavigate?.('java')}
-            >
-              Открыть Java
-            </button>
-          </div>
-          <div className="settings-row">
-            <span>Память (AUTO/MANUAL)</span>
-            <button
-              type="button"
-              className="button button--ghost button--sm"
-              onClick={() => onNavigate?.('perf')}
-            >
-              Открыть производительность
-            </button>
-          </div>
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        title="Папки"
-        description="Portable data directory: папка data рядом с исполняемым файлом лаунчера. Все игровые данные (Java, версии, библиотеки, assets, моды, миры, логи) хранятся внутри неё — лаунчер можно переносить на другой диск или компьютер."
-      >
-        <div className="settings-list">
-          <div className="settings-row">
-            <span>Data dir</span>
-            <span className="mono">{dataDir ? dataDir.path : 'Загрузка…'}</span>
-          </div>
-          <div className="settings-row">
-            <span>Существует</span>
-            <span className="mono">{dataDir ? (dataDir.exists ? 'да' : 'нет') : '—'}</span>
-          </div>
-          <div className="settings-row">
-            <span />
-            <button type="button" className="button button--primary" onClick={handleEnsure} disabled={ensuring}>
-              {ensuring ? 'Создание…' : 'Создать структуру данных'}
-            </button>
-          </div>
-          {message && <p className="notice notice--ok">{message}</p>}
-          {error && <p className="notice notice--error">{error}</p>}
-        </div>
-      </SectionCard>
-
-      <SectionCard
-        title="Миграция данных"
-        description="Ранние версии хранели данные в %APPDATA%/NextCraft. Перенос скопирует файлы в папку data, проверит целостность и сохранит старую папку как резервную копию — исходные файлы не удаляются."
-      >
-        <div className="settings-list">
-          <div className="settings-row">
-            <span>Старые данные</span>
-            <span className="mono">
-              {legacy === null
-                ? '…'
-                : legacy.exists
-                  ? `${legacy.path} — ${legacy.files} файлов, ${(legacy.bytes / 1024 / 1024).toFixed(1)} МБ`
-                  : legacy.migrated
-                    ? 'уже перенесены'
-                    : 'не найдены'}
-            </span>
-          </div>
-          {legacy?.exists && (
-            <div className="settings-row">
-              <span />
-              <button
-                type="button"
-                className="button button--primary"
-                onClick={handleMigrate}
-                disabled={migrating}
-              >
-                {migrating ? 'Перенос…' : 'Перенести в папку лаунчера'}
-              </button>
+              {message && <p className="notice notice--ok">{message}</p>}
+              {error && <p className="notice notice--error">{error}</p>}
             </div>
-          )}
-          {migrationResult && (
-            <p className="notice notice--ok">
-              Перенесено файлов: {migrationResult.migratedFiles}
-              {migrationResult.skippedExisting > 0 && `, пропущено существующих: ${migrationResult.skippedExisting}`}
-              {migrationResult.conflicts > 0 && `, конфликтов (сохранены новые данные): ${migrationResult.conflicts}`}
-              {' '}. Резервная копия: {migrationResult.backupPath}
-            </p>
-          )}
-        </div>
-      </SectionCard>
+          </SectionCard>
 
-      <SectionCard title="Резервные копии" description="Резервные копии сборок перед опасными изменениями.">
-        <div className="settings-list">
-          <label className="settings-row">
-            <span>Автобэкап перед удалением</span>
-            <input type="checkbox" defaultChecked disabled />
-          </label>
-          <div className="settings-row">
-            <span>Каталог</span>
-            <span className="mono muted">data/backups</span>
+          <SectionCard
+            title="Миграция данных"
+            description="Ранние версии хранели данные в %APPDATA%/NextCraft. Перенос скопирует файлы в папку data, проверит целостность и сохранит старую папку как резервную копию — исходные файлы не удаляются."
+          >
+            <div className="settings-list">
+              <div className="settings-row">
+                <span>Старые данные</span>
+                <span className="mono">
+                  {legacy === null
+                    ? '…'
+                    : legacy.exists
+                      ? `${legacy.path} — ${legacy.files} файлов, ${(legacy.bytes / 1024 / 1024).toFixed(1)} МБ`
+                      : legacy.migrated
+                        ? 'уже перенесены'
+                        : 'не найдены'}
+                </span>
+              </div>
+              {legacy?.exists && (
+                <div className="settings-row">
+                  <span />
+                  <button
+                    type="button"
+                    className="button button--primary"
+                    onClick={handleMigrate}
+                    disabled={migrating}
+                  >
+                    {migrating ? 'Перенос…' : 'Перенести в папку лаунчера'}
+                  </button>
+                </div>
+              )}
+              {migrationResult && (
+                <p className="notice notice--ok">
+                  Перенесено файлов: {migrationResult.migratedFiles}
+                  {migrationResult.skippedExisting > 0 && `, пропущено существующих: ${migrationResult.skippedExisting}`}
+                  {migrationResult.conflicts > 0 && `, конфликтов (сохранены новые данные): ${migrationResult.conflicts}`}
+                  {' '}. Резервная копия: {migrationResult.backupPath}
+                </p>
+              )}
+            </div>
+          </SectionCard>
+
+          <SectionCard title="Резервные копии" description="Резервные копии сборок перед опасными изменениями.">
+            <div className="settings-list">
+              <label className="settings-row">
+                <span>Автобэкап перед удалением</span>
+                <input type="checkbox" defaultChecked disabled />
+              </label>
+              <div className="settings-row">
+                <span>Каталог</span>
+                <span className="mono muted">data/backups</span>
+              </div>
+            </div>
+          </SectionCard>
+        </>
+      )}
+
+      {tab === 'diagnostics' && (
+        <SectionCard
+          title="Диагностика"
+          description="System Health Center и логи лаунчера."
+        >
+          <div className="settings-list">
+            <p className="muted">Диагностика и логи сейчас доступны через отдельную страницу. В будущем они будут интегрированы сюда.</p>
           </div>
-        </div>
-      </SectionCard>
+        </SectionCard>
+      )}
     </div>
   );
 }

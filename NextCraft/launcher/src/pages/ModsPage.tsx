@@ -1,661 +1,394 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import * as api from '../api';
-import type {
-  InstallState,
-  Instance,
-  ModrinthProject,
-  ModrinthSearchHit,
-  ModrinthVersion,
-  ResolvedInstall,
-  View,
-} from '../types';
+import type { InstallState, Instance, Modpack, ModpackSummary, ModrinthProject, ModrinthSearchHit, ModrinthVersion, InstalledMod } from '../types';
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
+type ModsTab = 'catalog' | 'installed' | 'packs';
 
-const SORTS: { id: string; label: string }[] = [
-  { id: 'relevance', label: 'По релевантности' },
-  { id: 'downloads', label: 'По загрузкам' },
-  { id: 'follows', label: 'По подписчикам' },
-  { id: 'newest', label: 'Новые' },
-  { id: 'updated', label: 'Обновлённые' },
+const TABS: { id: ModsTab; label: string }[] = [
+  { id: 'catalog', label: 'Каталог' },
+  { id: 'installed', label: 'Установленные' },
+  { id: 'packs', label: 'Сборки' },
 ];
 
-/** Curated Modrinth categories shown in the filter. */
-const CATEGORIES: { id: string; label: string }[] = [
-  { id: 'optimization', label: 'Оптимизация' },
-  { id: 'performance', label: 'Производительность' },
-  { id: 'shaders', label: 'Шейдеры' },
-  { id: 'technology', label: 'Технологии' },
-  { id: 'magic', label: 'Магия' },
-  { id: 'worldgen', label: 'Генерация мира' },
-  { id: 'new-biomes', label: 'Новые биомы' },
-  { id: 'mobs', label: 'Мобы' },
-  { id: 'equipment', label: 'Оружие и инструменты' },
-  { id: 'building', label: 'Строительство' },
-  { id: 'storage', label: 'Хранилища' },
-  { id: 'adventure', label: 'Приключения' },
-  { id: 'utility', label: 'Утилиты' },
-  { id: 'decoration', label: 'Декор' },
-  { id: 'management', label: 'Менеджмент' },
-  { id: 'map', label: 'Карты' },
-  { id: 'minimap', label: 'Мини-карты' },
-  { id: 'gui', label: 'Интерфейс' },
-  { id: 'social', label: 'Социальное' },
-];
-
-const LOADERS: { id: string; label: string }[] = [
-  { id: '', label: 'Все загрузчики' },
-  { id: 'fabric', label: 'Fabric' },
-  { id: 'neoforge', label: 'NeoForge' },
-  { id: 'forge', label: 'Forge' },
-  { id: 'quilt', label: 'Quilt' },
-];
-
-function formatDownloads(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
-}
-
-function formatBytes(n: number | null | undefined): string {
-  if (!n) return '';
-  if (n >= 1_048_576) return `${(n / 1_048_576).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${n} B`;
-}
-
-/** Loader slug used by an instance, or null when it cannot host mods. */
-function instanceLoaderSlug(instance: Instance): string | null {
-  if (instance.game_type !== 'minecraft_original') return null;
-  if (instance.loader_type === 'fabric') return 'fabric';
-  if (instance.loader_type === 'neoforge') return 'neoforge';
-  return null;
-}
-
-function versionCompatible(
-  version: ModrinthVersion,
-  instance: Instance,
-): boolean {
-  const slug = instanceLoaderSlug(instance);
-  if (!slug) return false;
-  if (!version.loaders.includes(slug)) return false;
-  const mc = instance.minecraft_version;
-  return !mc || version.gameVersions.includes(mc);
-}
-
-// ---------------------------------------------------------------------------
-// Page
-// ---------------------------------------------------------------------------
-
-interface Props {
-  onNavigate?: (view: View, instance?: Instance | null) => void;
-}
-
-export default function ModsPage({ onNavigate }: Props) {
+export default function ModsPage() {
+  const [tab, setTab] = useState<ModsTab>('catalog');
   const [instances, setInstances] = useState<Instance[]>([]);
-  const [mcVersions, setMcVersions] = useState<string[]>([]);
 
+  // Catalog state
   const [query, setQuery] = useState('');
   const [mcFilter, setMcFilter] = useState('');
   const [loaderFilter, setLoaderFilter] = useState('');
-  const [category, setCategory] = useState('');
-  const [sort, setSort] = useState('downloads');
-  const [offset, setOffset] = useState(0);
   const [hits, setHits] = useState<ModrinthSearchHit[] | null>(null);
-  const [totalHits, setTotalHits] = useState(0);
   const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
-
-  const [detail, setDetail] = useState<{
-    hit: ModrinthSearchHit;
-    project: ModrinthProject | null;
-  } | null>(null);
+  const [detail, setDetail] = useState<{ hit: ModrinthSearchHit; project: ModrinthProject | null } | null>(null);
   const [versions, setVersions] = useState<ModrinthVersion[] | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
   const [installJob, setInstallJob] = useState<InstallState | null>(null);
-
-  // Install flow state: chosen version → target instance → preview → confirm.
   const [installVersion, setInstallVersion] = useState<ModrinthVersion | null>(null);
   const [installInstanceId, setInstallInstanceId] = useState('');
-  const [preview, setPreview] = useState<ResolvedInstall | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Installed state
+  const [selectedInstanceId, setSelectedInstanceId] = useState('');
+  const [installedMods, setInstalledMods] = useState<InstalledMod[] | null>(null);
+
+  // Modpacks state
+  const [packs, setPacks] = useState<ModpackSummary[] | null>(null);
+  const [packDetail, setPackDetail] = useState<Modpack | null>(null);
+  const [packInstallInstanceId, setPackInstallInstanceId] = useState('');
+  const [packInstallJob, setPackInstallJob] = useState<InstallState | null>(null);
+  const [showCreatePack, setShowCreatePack] = useState(false);
+  const [createPackName, setCreatePackName] = useState('');
+  const [createPackDesc, setCreatePackDesc] = useState('');
+  const [createPackMc, setCreatePackMc] = useState('1.21.1');
+  const [createPackLoader, setCreatePackLoader] = useState<'neoforge' | 'fabric'>('fabric');
 
   useEffect(() => {
     api.listInstances().then(setInstances).catch(() => {});
-    api
-      .minecraftVersions()
-      .then((v) => setMcVersions(v.slice(0, 12)))
-      .catch(() => {});
+    api.listModpacks().then(setPacks).catch(() => {});
   }, []);
 
-  const runSearch = useCallback(
-    (nextOffset: number) => {
-      setSearching(true);
-      setSearchError(null);
-      api
-        .modCatalogSearch({
-          query: query.trim(),
-          minecraftVersion: mcFilter || null,
-          loader: loaderFilter || null,
-          category: category || null,
-          sort,
-          limit: 24,
-          offset: nextOffset,
-        })
-        .then((result) => {
-          setHits(result.hits);
-          setTotalHits(result.totalHits);
-          setOffset(nextOffset);
-        })
-        .catch((err) => setSearchError(String(err)))
-        .finally(() => setSearching(false));
-    },
-    [query, mcFilter, loaderFilter, category, sort],
-  );
+  // Catalog search
+  const runSearch = () => {
+    setSearching(true);
+    api.modCatalogSearch({
+      query: query.trim(),
+      minecraftVersion: mcFilter || null,
+      loader: loaderFilter || null,
+      sort: 'downloads',
+      limit: 24,
+      offset: 0,
+    })
+      .then((result) => {
+        setHits(result.hits);
+        setSearching(false);
+      })
+      .catch(() => {
+        setHits([]);
+        setSearching(false);
+      });
+  };
 
-  useEffect(() => {
-    runSearch(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mcFilter, loaderFilter, category, sort]);
+  useEffect(() => { runSearch(); }, [mcFilter, loaderFilter]);
 
+  // Open mod detail
   const openDetail = (hit: ModrinthSearchHit) => {
     setDetail({ hit, project: null });
     setVersions(null);
-    setDetailError(null);
     setInstallVersion(null);
-    setPreview(null);
-    api
-      .modrinthProject(hit.projectId)
-      .then((project) => setDetail((prev) => (prev ? { ...prev, project } : prev)))
-      .catch(() => {});
-    api
-      .modrinthProjectVersionsAll(hit.projectId)
-      .then(setVersions)
-      .catch((err) => setDetailError(String(err)));
+    api.modrinthProject(hit.projectId).then((project) => setDetail((prev) => prev ? { ...prev, project } : prev)).catch(() => {});
+    api.modrinthProjectVersionsAll(hit.projectId).then(setVersions).catch(() => {});
   };
 
-  const closeDetail = () => {
-    if (installJob?.status === 'running') return;
-    setDetail(null);
-    setInstallVersion(null);
-    setPreview(null);
-  };
-
-  const compatibleInstances = useMemo(() => {
-    if (!installVersion) return [];
-    return instances.filter((i) => versionCompatible(installVersion, i));
-  }, [instances, installVersion]);
-
-  const moddedInstances = useMemo(
-    () =>
-      instances.filter(
-        (i) => i.game_type === 'minecraft_original' && instanceLoaderSlug(i) !== null,
-      ),
-    [instances],
-  );
-
-  const pickVersion = (version: ModrinthVersion) => {
-    setInstallVersion(version);
-    setPreview(null);
-    setInstallInstanceId('');
-    const compat = instances.filter((i) => versionCompatible(version, i));
-    if (compat.length === 1) setInstallInstanceId(compat[0].id);
-  };
-
-  const loadPreview = () => {
+  // Install mod
+  const installMod = () => {
     if (!detail || !installVersion || !installInstanceId) return;
-    setPreviewLoading(true);
-    setDetailError(null);
-    api
-      .modInstallPreview(installInstanceId, detail.hit.projectId, installVersion.id)
-      .then(setPreview)
-      .catch((err) => setDetailError(String(err)))
-      .finally(() => setPreviewLoading(false));
-  };
-
-  const confirmInstall = () => {
-    if (!detail || !installVersion || !installInstanceId) return;
-    setDetailError(null);
-    api
-      .startModInstall(installInstanceId, detail.hit.projectId, installVersion.id)
+    api.startModInstall(installInstanceId, detail.hit.projectId, installVersion.id)
       .then((id) => api.installStatus(id))
       .then((state) => state && setInstallJob(state))
-      .catch((err) => setDetailError(String(err)));
+      .catch(() => {});
   };
 
+  // Poll install job
   const jobId = installJob?.status === 'running' ? installJob.job_id : null;
   useEffect(() => {
     if (!jobId) return;
     const timer = window.setInterval(() => {
-      api
-        .installStatus(jobId)
-        .then((state) => {
-          if (state) setInstallJob(state);
-        })
-        .catch(() => {});
+      api.installStatus(jobId).then((state) => state && setInstallJob(state)).catch(() => {});
     }, 1000);
     return () => window.clearInterval(timer);
   }, [jobId]);
 
-  const handleCancel = () => {
-    if (installJob) api.cancelInstall(installJob.job_id).catch(() => {});
+  // Installed mods refresh
+  const refreshInstalled = () => {
+    if (!selectedInstanceId) return;
+    api.listInstanceMods(selectedInstanceId).then(setInstalledMods).catch(() => setInstalledMods(null));
   };
 
-  const installing = installJob?.status === 'running';
-  const project = detail?.project ?? null;
+  useEffect(() => { if (tab === 'installed') refreshInstalled(); }, [tab, selectedInstanceId]);
+
+  // Modpacks
+  const openPackDetail = (id: string) => {
+    api.getModpack(id).then(setPackDetail).catch(() => {});
+  };
+
+  const createPack = () => {
+    api.createModpack({
+      name: createPackName,
+      description: createPackDesc,
+      minecraftVersion: createPackMc,
+      loaderType: createPackLoader,
+      loaderVersion: null,
+    }).then(() => {
+      setShowCreatePack(false);
+      setCreatePackName('');
+      setCreatePackDesc('');
+      api.listModpacks().then(setPacks).catch(() => {});
+    }).catch(() => {});
+  };
+
+  const importPack = () => {
+    openDialog({ multiple: false, filters: [{ name: 'Modrinth Pack', extensions: ['mrpack', 'zip'] }] })
+      .then((selected) => {
+        if (!selected || Array.isArray(selected)) return;
+        return api.importModpack(selected);
+      })
+      .then((pack) => {
+        api.listModpacks().then(setPacks).catch(() => {});
+        setPackDetail(pack ?? null);
+      })
+      .catch(() => {});
+  };
+
+  const installPack = () => {
+    if (!packDetail || !packInstallInstanceId) return;
+    api.installModpack(packInstallInstanceId, packDetail.id)
+      .then((id) => api.installStatus(id))
+      .then((state) => state && setPackInstallJob(state))
+      .catch(() => {});
+  };
+
+  const packJobId = packInstallJob?.status === 'running' ? packInstallJob.job_id : null;
+  useEffect(() => {
+    if (!packJobId) return;
+    const timer = window.setInterval(() => {
+      api.installStatus(packJobId).then((state) => state && setPackInstallJob(state)).catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [packJobId]);
 
   return (
     <div className="page page--wide">
       <header className="page-header">
         <div>
-          <h1>Каталог модов</h1>
-          <p className="muted">
-            Modrinth · каталог доступен всегда — установки Minecraft не требуется.
-            Установка мода — только в выбранную совместимую конфигурацию.
-          </p>
+          <h1>Моды и сборки</h1>
+          <p className="muted">Каталог Modrinth, установленные моды и модпаки.</p>
         </div>
       </header>
 
-      <div className="toolbar toolbar--wrap">
-        <input
-          className="input toolbar__search"
-          placeholder="Поиск модов по названию…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && runSearch(0)}
-        />
-        <select
-          className="select"
-          value={mcFilter}
-          onChange={(e) => setMcFilter(e.target.value)}
-          title="Версия Minecraft"
-        >
-          <option value="">Все версии MC</option>
-          {mcVersions.map((v) => (
-            <option key={v} value={v}>
-              Minecraft {v}
-            </option>
-          ))}
-        </select>
-        <select
-          className="select"
-          value={loaderFilter}
-          onChange={(e) => setLoaderFilter(e.target.value)}
-          title="Загрузчик"
-        >
-          {LOADERS.map((l) => (
-            <option key={l.id} value={l.id}>
-              {l.label}
-            </option>
-          ))}
-        </select>
-        <select
-          className="select"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          title="Категория"
-        >
-          <option value="">Все категории</option>
-          {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-        <select className="select" value={sort} onChange={(e) => setSort(e.target.value)} title="Сортировка">
-          {SORTS.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="button button--primary"
-          onClick={() => runSearch(0)}
-          disabled={searching}
-        >
-          {searching ? 'Поиск…' : 'Найти'}
-        </button>
+      <div className="tabs">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" className={`tab ${tab === t.id ? 'tab--active' : ''}`} onClick={() => setTab(t.id)}>
+            {t.label}
+          </button>
+        ))}
       </div>
 
-      {searchError && <p className="notice notice--error">{searchError}</p>}
-
-      {hits !== null && (
+      {tab === 'catalog' && (
         <>
-          <p className="muted">
-            Найдено {totalHits.toLocaleString('ru-RU')} · показано {hits.length}
-            {totalHits > offset + hits.length && (
-              <button
-                type="button"
-                className="button button--ghost button--sm"
-                style={{ marginLeft: 12 }}
-                onClick={() => runSearch(offset + 24)}
-                disabled={searching}
-              >
-                Ещё
-              </button>
-            )}
-          </p>
-          <div className="card-grid">
-            {hits.map((hit) => (
-              <button
-                key={hit.projectId}
-                type="button"
-                className="card instance-card mod-card"
-                onClick={() => openDetail(hit)}
-              >
-                <div className="instance-card__top">
-                  {hit.iconUrl ? (
-                    <img src={hit.iconUrl} alt="" className="mod-icon" loading="lazy" />
-                  ) : (
-                    <div className="mod-icon mod-icon--empty">?</div>
-                  )}
-                  <div>
-                    <div className="instance-card__title">{hit.title}</div>
-                    <div className="muted">
-                      {hit.author ?? 'unknown'} · {formatDownloads(hit.downloads)} загрузок
+          <div className="toolbar toolbar--wrap">
+            <input className="input toolbar__search" placeholder="Поиск модов…" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runSearch()} />
+            <select className="select" value={mcFilter} onChange={(e) => setMcFilter(e.target.value)}>
+              <option value="">Все версии MC</option>
+              <option value="1.21.1">1.21.1</option>
+              <option value="1.20.4">1.20.4</option>
+            </select>
+            <select className="select" value={loaderFilter} onChange={(e) => setLoaderFilter(e.target.value)}>
+              <option value="">Все загрузчики</option>
+              <option value="fabric">Fabric</option>
+              <option value="neoforge">NeoForge</option>
+            </select>
+            <button type="button" className="button button--primary" onClick={runSearch} disabled={searching}>
+              {searching ? 'Поиск…' : 'Найти'}
+            </button>
+          </div>
+
+          {hits && (
+            <div className="card-grid">
+              {hits.map((hit) => (
+                <button key={hit.projectId} type="button" className="card instance-card mod-card" onClick={() => openDetail(hit)}>
+                  <div className="instance-card__top">
+                    {hit.iconUrl ? <img src={hit.iconUrl} alt="" className="mod-icon" loading="lazy" /> : <div className="mod-icon mod-icon--empty">?</div>}
+                    <div>
+                      <div className="instance-card__title">{hit.title}</div>
+                      <div className="muted">{hit.author ?? 'unknown'} · {hit.downloads.toLocaleString()} загрузок</div>
                     </div>
                   </div>
+                  <p className="muted instance-card__desc">{hit.description}</p>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {detail && (
+            <div className="modal-backdrop" onClick={() => !installJob?.status || installJob.status !== 'running' ? setDetail(null) : undefined}>
+              <div className="modal modal--wide" onClick={(e) => e.stopPropagation()}>
+                <div className="modal__header">
+                  <h2>{detail.project?.title ?? detail.hit.title}</h2>
+                  <button type="button" className="button button--ghost button--sm" onClick={() => setDetail(null)} disabled={installJob?.status === 'running'}>Закрыть</button>
                 </div>
-                <p className="muted instance-card__desc">{hit.description}</p>
-                <div className="instance-card__badges">
-                  {hit.categories.slice(0, 3).map((c) => (
-                    <span key={c} className="badge badge--loader">
-                      {c}
-                    </span>
-                  ))}
-                  {hit.loaders.slice(0, 2).map((l) => (
-                    <span key={l} className="badge badge--engine">
-                      {l}
-                    </span>
-                  ))}
+                <div className="modal__body">
+                  {detail.project?.description && <p>{detail.project.description}</p>}
+                  <div className="mod-meta">
+                    <a className="badge badge--loader" href={`https://modrinth.com/mod/${detail.project?.slug ?? detail.hit.slug}`} target="_blank" rel="noreferrer">Modrinth ↗</a>
+                  </div>
+
+                  {installJob && installJob.status !== 'done' && (
+                    <div className="install-progress">
+                      <div className="install-progress__bar">
+                        <div className="install-progress__fill install-progress__fill--running" style={{ width: `${Math.max(0, Math.min(100, installJob.percent))}%` }} />
+                      </div>
+                      <div className="install-progress__meta mono">
+                        <span>{installJob.stage}</span>
+                        <span>{installJob.done}/{installJob.total} · {Math.round(installJob.percent)}%</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {!installJob?.status && (
+                    <div className="mod-install">
+                      <h3>Установить мод</h3>
+                      {versions && versions.length > 0 && (
+                        <>
+                          <div className="mod-versions">
+                            {versions.slice(0, 8).map((v) => (
+                              <div key={v.id} className={`mod-version-row ${installVersion?.id === v.id ? 'mod-version-row--active' : ''}`}>
+                                <div>
+                                  <strong>{v.name}</strong>
+                                  <span className="muted mono"> {v.versionNumber}</span>
+                                  <div className="muted">{v.loaders.join(', ')} · MC {v.gameVersions.slice(-2).join(', ')}</div>
+                                </div>
+                                <button type="button" className="button button--primary button--sm" onClick={() => setInstallVersion(v)}>Выбрать</button>
+                              </div>
+                            ))}
+                          </div>
+                          {installVersion && (
+                            <>
+                              <div className="field">
+                                <label>Конфигурация</label>
+                                <select className="select" value={installInstanceId} onChange={(e) => setInstallInstanceId(e.target.value)}>
+                                  <option value="">Выберите конфигурацию…</option>
+                                  {instances.filter((i) => i.game_type === 'minecraft_original' && (i.loader_type === 'fabric' || i.loader_type === 'neoforge')).map((i) => (
+                                    <option key={i.id} value={i.id}>{i.name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <button type="button" className="button button--primary" disabled={!installInstanceId || installJob?.status === 'running'} onClick={installMod}>
+                                {installJob?.status === 'running' ? 'Установка…' : 'Установить'}
+                              </button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
-              </button>
-            ))}
-          </div>
-          {hits.length === 0 && !searching && (
-            <div className="empty">
-              <div className="empty__title">Ничего не найдено</div>
-              <div className="empty__text">
-                Попробуйте изменить запрос или сбросить фильтры. Каталог Modrinth
-                доступен без установленных конфигураций.
               </div>
             </div>
           )}
         </>
       )}
 
-      {detail && (
-        <div className="modal-backdrop" onClick={closeDetail}>
-          <div className="modal modal--wide" onClick={(e) => e.stopPropagation()}>
-            <div className="modal__header">
-              <div className="mod-detail__head">
-                {project?.iconUrl || detail.hit.iconUrl ? (
-                  <img
-                    src={project?.iconUrl ?? detail.hit.iconUrl ?? ''}
-                    alt=""
-                    className="mod-icon mod-icon--lg"
-                  />
-                ) : (
-                  <div className="mod-icon mod-icon--lg mod-icon--empty">?</div>
-                )}
-                <div>
-                  <h2>{project?.title ?? detail.hit.title}</h2>
-                  <p className="muted">
-                    {project?.author ?? detail.hit.author ?? 'unknown'} ·{' '}
-                    {formatDownloads(project?.downloads ?? detail.hit.downloads)} загрузок
-                    {project?.followers ? ` · ${formatDownloads(project.followers)} подписчиков` : ''}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="button button--ghost button--sm"
-                onClick={closeDetail}
-                disabled={installing}
-              >
-                Закрыть
-              </button>
-            </div>
-            <div className="modal__body">
-              {project?.description && <p>{project.description}</p>}
-              {project?.body && (
-                <div className="mod-body">
-                  <pre className="mod-body__text">{project.body.slice(0, 4000)}</pre>
-                </div>
-              )}
-
-              <div className="mod-meta">
-                {(project ?? detail.hit) && (
-                  <a
-                    className="badge badge--loader"
-                    href={`https://modrinth.com/mod/${(project ?? detail.hit).slug}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Страница на Modrinth ↗
-                  </a>
-                )}
-                {project?.sourceUrl && (
-                  <a
-                    className="badge badge--loader"
-                    href={project.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Исходный код ↗
-                  </a>
-                )}
-                {(project?.categories ?? detail.hit.categories).slice(0, 8).map((c) => (
-                  <span key={c} className="badge badge--loader">
-                    {c}
-                  </span>
-                ))}
-                {(project?.loaders ?? detail.hit.loaders).map((l) => (
-                  <span key={l} className="badge badge--engine">
-                    {l}
-                  </span>
-                ))}
-                {(project?.gameVersions ?? detail.hit.gameVersions)
-                  .slice(-8)
-                  .map((v) => (
-                    <span key={v} className="badge">
-                      MC {v}
-                    </span>
-                  ))}
-              </div>
-
-              {project?.gallery && project.gallery.length > 0 && (
-                <div className="mod-gallery">
-                  {project.gallery.slice(0, 4).map((url) => (
-                    <img key={url} src={url} alt="" loading="lazy" />
-                  ))}
-                </div>
-              )}
-
-              {installJob && installJob.status !== 'done' && (
-                <div className="install-progress">
-                  <div className="install-progress__bar">
-                    <div
-                      className="install-progress__fill install-progress__fill--running"
-                      style={{ width: `${Math.max(0, Math.min(100, installJob.percent))}%` }}
-                    />
-                  </div>
-                  <div className="install-progress__meta mono">
-                    <span>{installJob.stage}</span>
-                    <span>{installJob.current}</span>
-                    <span>
-                      {installJob.done}/{installJob.total} · {Math.round(installJob.percent)}%
-                    </span>
-                  </div>
-                  {installJob.error && <p className="notice notice--error">{installJob.error}</p>}
-                  {installJob.result && <p className="notice notice--ok">{installJob.result}</p>}
-                  {installJob.status === 'running' && (
-                    <button type="button" className="button button--ghost button--sm" onClick={handleCancel}>
-                      Отменить
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {installJob?.status === 'done' && (
-                <p className="notice notice--ok">
-                  {installJob.result ?? 'Мод установлен.'}
-                </p>
-              )}
-
-              {detailError && <p className="notice notice--error">{detailError}</p>}
-
-              {/* ---- Install flow ---- */}
-              {!installing && installJob?.status !== 'done' && (
-                <div className="mod-install">
-                  <h3>Установить мод</h3>
-                  {versions === null && <p className="muted">Загрузка версий…</p>}
-                  {versions !== null && versions.length === 0 && (
-                    <p className="notice">У проекта нет опубликованных версий.</p>
-                  )}
-                  {versions !== null && versions.length > 0 && (
-                    <>
-                      <div className="mod-versions">
-                        {versions.slice(0, 12).map((v) => (
-                          <div
-                            key={v.id}
-                            className={`mod-version-row ${installVersion?.id === v.id ? 'mod-version-row--active' : ''}`}
-                          >
-                            <div>
-                              <strong>{v.name}</strong>
-                              <span className="muted mono"> {v.versionNumber}</span>
-                              <div className="muted">
-                                {v.loaders.join(', ')} · MC{' '}
-                                {v.gameVersions.slice(-3).join(', ')}
-                                {v.datePublished &&
-                                  ` · ${new Date(v.datePublished).toLocaleDateString('ru-RU')}`}
-                              </div>
-                              {v.changelog && (
-                                <details className="mod-changelog">
-                                  <summary className="muted">Что изменилось</summary>
-                                  <pre className="mod-body__text">{v.changelog.slice(0, 2000)}</pre>
-                                </details>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              className={`button button--sm ${installVersion?.id === v.id ? 'button--primary' : 'button--ghost'}`}
-                              onClick={() => pickVersion(v)}
-                            >
-                              {installVersion?.id === v.id ? 'Выбрано' : 'Выбрать'}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-
-                      {installVersion && (
-                        <div className="mod-install__target">
-                          <h4>Конфигурация для установки</h4>
-                          {compatibleInstances.length === 0 ? (
-                            <div className="notice">
-                              Нет совместимых конфигураций для этой версии
-                              {installVersion.loaders.length > 0 &&
-                                ` (загрузчики: ${installVersion.loaders.join(', ')})`}
-                              {installVersion.gameVersions.length > 0 &&
-                                ` и Minecraft ${installVersion.gameVersions.slice(-3).join(', ')}`}
-                              .
-                              {moddedInstances.length === 0 && onNavigate && (
-                                <button
-                                  type="button"
-                                  className="button button--primary button--sm"
-                                  style={{ marginLeft: 10 }}
-                                  onClick={() => onNavigate('new')}
-                                >
-                                  Создать конфигурацию
-                                </button>
-                              )}
-                              {moddedInstances.length > 0 && onNavigate && (
-                                <button
-                                  type="button"
-                                  className="button button--ghost button--sm"
-                                  style={{ marginLeft: 10 }}
-                                  onClick={() => onNavigate('profiles')}
-                                >
-                                  Открыть конфигурации
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <>
-                              <select
-                                className="select"
-                                value={installInstanceId}
-                                onChange={(e) => {
-                                  setInstallInstanceId(e.target.value);
-                                  setPreview(null);
-                                }}
-                              >
-                                <option value="">— выберите конфигурацию —</option>
-                                {compatibleInstances.map((i) => (
-                                  <option key={i.id} value={i.id}>
-                                    {i.name} — Minecraft {i.minecraft_version} ·{' '}
-                                    {i.loader_type}
-                                    {i.status !== 'installed' ? ' (не установлена)' : ''}
-                                  </option>
-                                ))}
-                              </select>
-                              {installInstanceId && !preview && (
-                                <button
-                                  type="button"
-                                  className="button button--ghost button--sm"
-                                  onClick={loadPreview}
-                                  disabled={previewLoading}
-                                >
-                                  {previewLoading ? 'Проверка…' : 'Проверить состав установки'}
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      )}
-
-                      {preview && installInstanceId && (
-                        <div className="mod-preview">
-                          <h4>Будет установлено</h4>
-                          <ul className="mod-preview__list">
-                            {preview.files.map((f) => (
-                              <li key={f.file.filename}>
-                                <strong>{f.version.name}</strong>
-                                <span className="muted mono"> {f.file.filename}</span>
-                                <span className="muted"> · {formatBytes(f.file.size)}</span>
-                                {f.requiredBy.length > 0 && (
-                                  <span className="muted"> (нужен для: {f.requiredBy.join(', ')})</span>
-                                )}
-                              </li>
-                            ))}
-                          </ul>
-                          {preview.warnings.length > 0 && (
-                            <div className="notice notice--warn">
-                              {preview.warnings.map((w) => (
-                                <div key={w.projectId}>{w.message}</div>
-                              ))}
-                            </div>
-                          )}
-                          <button
-                            type="button"
-                            className="button button--primary"
-                            onClick={confirmInstall}
-                          >
-                            Установить {preview.files.length} файл(ов)
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
+      {tab === 'installed' && (
+        <>
+          <div className="toolbar">
+            <select className="select" value={selectedInstanceId} onChange={(e) => setSelectedInstanceId(e.target.value)}>
+              <option value="">Выберите конфигурацию…</option>
+              {instances.filter((i) => i.game_type === 'minecraft_original' && (i.loader_type === 'fabric' || i.loader_type === 'neoforge')).map((i) => (
+                <option key={i.id} value={i.id}>{i.name}</option>
+              ))}
+            </select>
           </div>
-        </div>
+          {selectedInstanceId && installedMods ? (
+            <div className="card-grid">
+              {installedMods.map((mod) => (
+                <article key={mod.fileName} className="instance-card">
+                  <div className="instance-card__top">
+                    <div>
+                      <h3>{mod.title || mod.fileName}</h3>
+                      <p className="muted mono">{mod.fileName}</p>
+                    </div>
+                    <div className="instance-card__badges">
+                      <span className={`badge ${mod.enabled ? 'badge--ok' : 'badge--warn'}`}>{mod.enabled ? 'Включён' : 'Отключён'}</span>
+                    </div>
+                  </div>
+                  <div className="instance-card__actions">
+                    <button type="button" className="button button--ghost button--sm" disabled>Отключить/Включить</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="muted">Выберите конфигурацию для просмотра установленных модов.</p>
+          )}
+        </>
+      )}
+
+      {tab === 'packs' && (
+        <>
+          <div className="page-header__actions" style={{ marginBottom: 16 }}>
+            <button type="button" className="button button--ghost" onClick={importPack}>Импорт .mrpack</button>
+            <button type="button" className="button button--primary" onClick={() => setShowCreatePack((v) => !v)}>{showCreatePack ? 'Отмена' : 'Новая сборка'}</button>
+          </div>
+
+          {showCreatePack && (
+            <div className="panel" style={{ marginBottom: 16 }}>
+              <div className="settings-list">
+                <div className="field"><label>Название</label><input className="input" value={createPackName} onChange={(e) => setCreatePackName(e.target.value)} /></div>
+                <div className="field"><label>Описание</label><input className="input" value={createPackDesc} onChange={(e) => setCreatePackDesc(e.target.value)} /></div>
+                <div className="field"><label>Minecraft</label><input className="input" value={createPackMc} onChange={(e) => setCreatePackMc(e.target.value)} /></div>
+                <div className="field"><label>Загрузчик</label><select className="select" value={createPackLoader} onChange={(e) => setCreatePackLoader(e.target.value as 'neoforge' | 'fabric')}>
+                  <option value="fabric">Fabric</option>
+                  <option value="neoforge">NeoForge</option>
+                </select></div>
+                <div className="form__footer"><button type="button" className="button button--primary" onClick={createPack} disabled={!createPackName.trim()}>Создать</button></div>
+              </div>
+            </div>
+          )}
+
+          {packs && packs.length > 0 && (
+            <div className="card-grid">
+              {packs.map((pack) => (
+                <article key={pack.id} className="instance-card">
+                  <div className="instance-card__top">
+                    <div><h3>{pack.name}</h3><p className="muted">Minecraft {pack.minecraftVersion} · {pack.loaderType}</p></div>
+                  </div>
+                  <div className="instance-card__actions">
+                    <button type="button" className="button button--primary button--sm" onClick={() => openPackDetail(pack.id)}>Открыть</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {packDetail && (
+            <div className="modal-backdrop" onClick={() => !packInstallJob?.status || packInstallJob.status !== 'running' ? setPackDetail(null) : undefined}>
+              <div className="modal modal--wide" onClick={(e) => e.stopPropagation()}>
+                <div className="modal__header">
+                  <h2>{packDetail.name}</h2>
+                  <button type="button" className="button button--ghost button--sm" onClick={() => setPackDetail(null)} disabled={packInstallJob?.status === 'running'}>Закрыть</button>
+                </div>
+                <div className="modal__body">
+                  <p className="muted">Minecraft {packDetail.minecraftVersion} · {packDetail.loaderType} · {packDetail.files.length} файлов</p>
+
+                  {packInstallJob && packInstallJob.status !== 'done' && (
+                    <div className="install-progress">
+                      <div className="install-progress__bar">
+                        <div className="install-progress__fill install-progress__fill--running" style={{ width: `${Math.max(0, Math.min(100, packInstallJob.percent))}%` }} />
+                      </div>
+                      <div className="install-progress__meta mono">
+                        <span>{packInstallJob.stage}</span>
+                        <span>{packInstallJob.done}/{packInstallJob.total}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <h3>Установка в конфигурацию</h3>
+                  <div className="install-actions">
+                    <select className="select" value={packInstallInstanceId} onChange={(e) => setPackInstallInstanceId(e.target.value)}>
+                      <option value="">Выберите конфигурацию…</option>
+                      {instances.filter((i) => i.game_type === 'minecraft_original' && i.loader_type === packDetail.loaderType && i.minecraft_version === packDetail.minecraftVersion).map((i) => (
+                        <option key={i.id} value={i.id}>{i.name}</option>
+                      ))}
+                    </select>
+                    <button type="button" className="button button--primary" disabled={!packInstallInstanceId || packInstallJob?.status === 'running'} onClick={installPack}>
+                      {packInstallJob?.status === 'running' ? 'Установка…' : 'Установить сборку'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -11,7 +11,6 @@ import {
   listEngineWorlds,
   listInstances,
   listWorlds,
-  startHealthCheck,
   stopGame,
 } from '../api';
 import type {
@@ -183,7 +182,7 @@ export default function HomePage({ onNavigate }: Props) {
   const handleEnginePlay = async () => {
     const world = worlds[0];
     if (!world) {
-      onNavigate('engine');
+      onNavigate('games');
       return;
     }
     try {
@@ -218,19 +217,6 @@ export default function HomePage({ onNavigate }: Props) {
           <p>Ваши игры NextCraft — выберите конфигурацию и запускайте.</p>
         </div>
         <div className="page-header__actions">
-          <button
-            type="button"
-            className="button button--ghost"
-            onClick={() => {
-              startHealthCheck().catch(() => {});
-              onNavigate('diagnostics');
-            }}
-          >
-            Проверить систему
-          </button>
-          <button type="button" className="button button--ghost" onClick={() => onNavigate('settings')}>
-            Настройки
-          </button>
           <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
             Новая конфигурация
           </button>
@@ -342,7 +328,7 @@ export default function HomePage({ onNavigate }: Props) {
               <IconPlay size={15} />
               Новая конфигурация
             </button>
-            <button type="button" className="button button--ghost" onClick={() => onNavigate('engine')}>
+            <button type="button" className="button button--ghost" onClick={() => onNavigate('games')}>
               NextCraft Engine
             </button>
           </div>
@@ -376,7 +362,7 @@ export default function HomePage({ onNavigate }: Props) {
       )}
 
       <div className="stat-cards" style={{ marginBottom: '26px' }}>
-        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('stats')}>
+        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('settings')}>
           <div className="stat-card__value">{formatDuration(stats?.total_play_seconds)}</div>
           <div className="stat-card__label">Время в играх</div>
         </button>
@@ -443,7 +429,7 @@ export default function HomePage({ onNavigate }: Props) {
               Играть
             </button>
           )}
-          <button type="button" className="button button--ghost" onClick={() => onNavigate('engine')}>
+          <button type="button" className="button button--ghost" onClick={() => onNavigate('games')}>
             {worlds.length > 0 ? 'Миры' : 'Открыть'}
           </button>
         </div>

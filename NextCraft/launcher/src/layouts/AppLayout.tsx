@@ -1,18 +1,10 @@
 import type { ReactNode } from 'react';
 import Logo from '../components/Logo';
 import {
-  IconChart,
-  IconCoffee,
   IconCube,
-  IconEngine,
   IconGear,
   IconGlobe,
-  IconGrid,
-  IconGauge,
   IconHome,
-  IconLayers,
-  IconPackage,
-  IconPulse,
   IconSpark,
   IconUser,
 } from '../components/Icons';
@@ -35,41 +27,12 @@ interface NavEntry {
   icon: (p: { size?: number }) => ReactNode;
 }
 
-interface NavGroup {
-  label?: string;
-  items: NavEntry[];
-}
-
-const NAV: NavGroup[] = [
-  {
-    items: [{ id: 'home', label: 'Главная', icon: IconHome }],
-  },
-  {
-    label: 'Игры',
-    items: [
-      { id: 'profiles', label: 'Игровые конфигурации', icon: IconLayers },
-      { id: 'vanilla', label: 'Vanilla', icon: IconCube },
-      { id: 'modded', label: 'Modded', icon: IconGrid },
-      { id: 'catalog', label: 'Каталог модов', icon: IconSpark },
-      { id: 'packs', label: 'Модпаки', icon: IconPackage },
-      { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
-      { id: 'worlds', label: 'Библиотека миров', icon: IconGlobe },
-      { id: 'stats', label: 'Статистика', icon: IconChart },
-    ],
-  },
-  {
-    label: 'Система',
-    items: [
-      { id: 'diagnostics', label: 'Диагностика', icon: IconPulse },
-      { id: 'java', label: 'Java', icon: IconCoffee },
-      { id: 'perf', label: 'Производительность', icon: IconGauge },
-      { id: 'settings', label: 'Настройки', icon: IconGear },
-    ],
-  },
-  {
-    label: 'Пользователь',
-    items: [{ id: 'users', label: 'Учётная запись', icon: IconUser }],
-  },
+const NAV: NavEntry[] = [
+  { id: 'home', label: 'Главная', icon: IconHome },
+  { id: 'games', label: 'Игры', icon: IconCube },
+  { id: 'mods', label: 'Моды и сборки', icon: IconSpark },
+  { id: 'worlds', label: 'Мои миры', icon: IconGlobe },
+  { id: 'settings', label: 'Настройки', icon: IconGear },
 ];
 
 export default function AppLayout({
@@ -88,21 +51,16 @@ export default function AppLayout({
           <Logo />
         </div>
         <nav className="sidebar__nav">
-          {NAV.map((group, gi) => (
-            <div key={gi} className="nav__group-wrap">
-              {group.label && <div className="nav__group">{group.label}</div>}
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`nav__item ${active === item.id ? 'nav__item--active' : ''}`}
-                  onClick={() => onNavigate(item.id)}
-                >
-                  {item.icon({})}
-                  {item.label}
-                </button>
-              ))}
-            </div>
+          {NAV.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav__item ${active === item.id ? 'nav__item--active' : ''}`}
+              onClick={() => onNavigate(item.id)}
+            >
+              {item.icon({})}
+              {item.label}
+            </button>
           ))}
         </nav>
         <div className="sidebar__footer">
@@ -116,11 +74,12 @@ export default function AppLayout({
                 <button
                   type="button"
                   className={`sidebar__user ${accountIsGuest ? 'sidebar__user--guest' : ''}`}
-                  onClick={() => onNavigate('users')}
-                  title="Учётная запись"
+                  onClick={() => onNavigate('settings')}
+                  title="Учётная запись (в настройках)"
                 >
+                  <IconUser size={14} />
                   {accountLabel}
-                  {accountIsGuest ? ' · гость' : ''}
+                  {accountIsGuest ? ' (гость)' : ''}
                 </button>
               )}
             </div>

@@ -127,7 +127,7 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
 
   const handlePlay = async (instance: Instance) => {
     if (instance.game_type === 'nextcraft_engine') {
-      onNavigate('engine');
+      onNavigate('games');
       return;
     }
     setError(null);
@@ -255,7 +255,7 @@ export default function InstancesPage({ onNavigate, preset = 'all', bare = false
               : 'Создайте конфигурацию Minecraft Original или откройте раздел NextCraft Engine.'
           }
           actionLabel={preset === 'engine' ? 'Открыть Engine' : 'Новая конфигурация'}
-          onAction={() => (preset === 'engine' ? onNavigate('engine') : onNavigate('new'))}
+          onAction={() => (preset === 'engine' ? onNavigate('games') : onNavigate('new'))}
           secondaryLabel="Настройки"
           onSecondary={() => onNavigate('settings')}
         />

@@ -3,19 +3,12 @@ import AppLayout from './layouts/AppLayout';
 import UserGate from './components/UserGate';
 import Logo from './components/Logo';
 import HomePage from './pages/HomePage';
-import InstancesPage from './pages/InstancesPage';
 import ModsPage from './pages/ModsPage';
-import ModpacksPage from './pages/ModpacksPage';
 import NewInstancePage from './pages/NewInstancePage';
 import ManageInstancePage from './pages/ManageInstancePage';
 import SettingsPage from './pages/SettingsPage';
-import JavaPage from './pages/JavaPage';
-import DiagnosticsPage from './pages/DiagnosticsPage';
-import PerformancePage from './pages/PerformancePage';
-import EnginePage from './pages/EnginePage';
 import WorldsPage from './pages/WorldsPage';
-import StatsPage from './pages/StatsPage';
-import UsersPage from './pages/UsersPage';
+import GamesPage from './pages/GamesPage';
 import {
   authStatus,
   currentLocalUser,
@@ -133,33 +126,9 @@ export default function App() {
           list/settings view reloads the new user's isolated data. */}
       <div key={localUser.id} className="user-scope">
         {view === 'home' && <HomePage onNavigate={navigate} />}
-        {view === 'profiles' && <InstancesPage onNavigate={navigate} preset="all" />}
-        {view === 'vanilla' && <InstancesPage onNavigate={navigate} preset="vanilla" />}
-        {view === 'modded' && <InstancesPage onNavigate={navigate} preset="modded" />}
-        {view === 'catalog' && <ModsPage onNavigate={navigate} />}
-        {view === 'packs' && (
-          <ModpacksPage
-            onInstanceCreated={() => navigate('profiles')}
-          />
-        )}
-        {view === 'engine' && <EnginePage />}
+        {view === 'games' && <GamesPage onNavigate={navigate} />}
+        {view === 'mods' && <ModsPage />}
         {view === 'worlds' && <WorldsPage onNavigate={navigate} />}
-        {view === 'stats' && <StatsPage />}
-        {view === 'perf' && <PerformancePage />}
-        {view === 'new' && <NewInstancePage onBack={() => navigate('profiles')} />}
-        {view === 'manage' && (
-          <ManageInstancePage
-            instance={selected}
-            onBack={() => navigate('profiles')}
-            onOpenCatalog={() => navigate('catalog')}
-            onOpenEngine={() => navigate('engine')}
-          />
-        )}
-        {view === 'java' && <JavaPage />}
-        {view === 'diagnostics' && <DiagnosticsPage />}
-        {view === 'users' && (
-          <UsersPage current={localUser} onUserChanged={setLocalUser} />
-        )}
         {view === 'settings' && (
           <SettingsPage
             dataDir={dataDir}
@@ -168,7 +137,16 @@ export default function App() {
             onGuestChanged={setGuest}
             auth={auth}
             onAuthChanged={refreshAuth}
-            onNavigate={(v) => navigate(v)}
+          />
+        )}
+        {/* Modals */}
+        {view === 'new' && <NewInstancePage onBack={() => navigate('games')} />}
+        {view === 'manage' && (
+          <ManageInstancePage
+            instance={selected}
+            onBack={() => navigate('games')}
+            onOpenCatalog={() => navigate('mods')}
+            onOpenEngine={() => navigate('games')}
           />
         )}
       </div>
