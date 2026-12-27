@@ -185,6 +185,8 @@ export interface LaunchInfo {
   instance_id: string;
   pid: number;
   log_path: string;
+  /** true — offline-режим (userType=legacy), без Microsoft-аккаунта. */
+  offline: boolean;
 }
 
 export interface GameStatus {

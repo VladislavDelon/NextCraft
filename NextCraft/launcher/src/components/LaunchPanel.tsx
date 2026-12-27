@@ -108,7 +108,7 @@ export default function LaunchPanel({ instance }: Props) {
     setLaunchBusy(true);
     api
       .launchGame(instance.id)
-      .then(() => {
+      .then((info) => {
         try {
           localStorage.setItem(
             'nc:last_launch',
@@ -117,7 +117,11 @@ export default function LaunchPanel({ instance }: Props) {
         } catch {
           /* ignore */
         }
-        toastOk(`Запущено: ${instance.name}`);
+        toastOk(
+          info?.offline
+            ? `Запущено (offline): ${instance.name}`
+            : `Запущено: ${instance.name}`,
+        );
       })
       .then(() => api.gameStatus(instance.id))
       .then((status) => {
@@ -165,8 +169,9 @@ export default function LaunchPanel({ instance }: Props) {
         <div className="install-actions">
           <span className="badge badge--status">Гостевой режим</span>
           <span className="muted">
-            NextCraft Engine и все функции лаунчера работают без входа. Для официального
-            Minecraft Original при запуске потребуется аккаунт Microsoft с лицензией.
+            NextCraft Engine и все функции лаунчера работают без входа. Minecraft Original
+            запускается в offline-режиме (локальное имя, синглплеер); вход через Microsoft
+            нужен только для официальных онлайн-функций.
           </span>
           <button
             type="button"
@@ -230,8 +235,9 @@ export default function LaunchPanel({ instance }: Props) {
           <h3 style={{ marginTop: '1.5rem' }}>Запуск игры</h3>
           {!signedIn && auth?.phase !== 'awaiting' && (
             <p className="muted">
-              Гостевой режим: при запуске Minecraft Original потребуется авторизация Microsoft
-              с лицензией — попытка запуска покажет точную причину.
+              Offline-режим: Minecraft запустится без Microsoft-аккаунта под локальным
+              именем — доступны одиночная игра и свои миры. Для Realms и онлайн-серверов
+              с лицензией войдите через Microsoft.
             </p>
           )}
           {signedIn && !running && game?.state === 'exited' && (

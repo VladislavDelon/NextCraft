@@ -27,6 +27,10 @@ pub struct LaunchInfo {
     pub instance_id: String,
     pub pid: u32,
     pub log_path: String,
+    /// true — игра запущена в offline-режиме (без Microsoft-аккаунта,
+    /// userType=legacy): работают локальные миры, онлайн-функции
+    /// (Realms, лицензионные сервера) недоступны.
+    pub offline: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -203,7 +207,13 @@ fn build_placeholders(
     insert(&mut vars, "auth_access_token", session.access_token.clone());
     insert(&mut vars, "clientid", session.client_id.clone());
     insert(&mut vars, "auth_xuid", session.xuid.clone());
-    insert(&mut vars, "user_type", "msa".to_string());
+    // "legacy" = offline-режим (userType legacy в клиенте MC),
+    // "msa" = официальный Microsoft-аккаунт.
+    insert(
+        &mut vars,
+        "user_type",
+        if session.offline { "legacy" } else { "msa" }.to_string(),
+    );
     insert(&mut vars, "version_type", version_type);
     insert(&mut vars, "natives_directory", natives_dir.display().to_string());
     insert(&mut vars, "library_directory", libraries_dir.display().to_string());
@@ -579,6 +589,7 @@ impl LaunchManager {
             instance_id: instance_id.to_string(),
             pid,
             log_path: plan.log_path.display().to_string(),
+            offline: false,
         })
     }
 
@@ -798,7 +809,8 @@ impl LaunchManager {
             plan.args.push("--quickPlaySingleplayer".to_string());
             plan.args.push(world.to_string());
         }
-        let info = self.spawn_tracked(instance_id, &plan)?;
+        let mut info = self.spawn_tracked(instance_id, &plan)?;
+        info.offline = session.offline;
         let loader_label = match instance.loader_type {
             Some(LoaderType::Fabric) => " · Fabric",
             Some(LoaderType::NeoForge) => " · NeoForge",
@@ -1235,6 +1247,7 @@ mod tests {
             },
             xuid: "123456789".to_string(),
             client_id: "test-client".to_string(),
+            offline: false,
         }
     }
 
@@ -1310,6 +1323,7 @@ mod tests {
                     "--username", "${auth_player_name}",
                     "--uuid", "${auth_uuid}",
                     "--accessToken", "${auth_access_token}",
+                    "--userType", "${user_type}",
                     "--gameDir", "${game_directory}",
                     "--xuid", "${auth_xuid}",
                     { "rules": [{ "action": "allow", "features": { "is_demo_user": true } }], "value": "--demo" },
@@ -1363,6 +1377,33 @@ mod tests {
         assert!(cp.contains("lib-1.0.jar"));
         assert!(!cp.contains("natives-windows.jar"));
         assert!(plan.log_path.ends_with("nextcraft-launcher.log"));
+        // MSA-сеанс → userType msa в аргументах игры.
+        let pos = plan.args.iter().position(|a| a == "--userType").unwrap();
+        assert_eq!(plan.args[pos + 1], "msa");
+    }
+
+    #[test]
+    fn build_plan_offline_session_uses_legacy_user_type() {
+        let temp = tempfile::tempdir().unwrap();
+        let data_root = temp.path().to_path_buf();
+        let store = InstanceStore::new(data_root.join("instances"));
+        let instance = original_instance(&store, "Offline");
+        let offline = MinecraftSession::offline("Гость"); // кириллица → Player
+        assert_eq!(offline.profile.name, "Player");
+        let plan = build_launch_plan(
+            &data_root,
+            &data_root.join("instances"),
+            &instance,
+            &version_json(),
+            Path::new("java"),
+            4096,
+            &offline,
+        )
+        .unwrap();
+        let joined = plan.args.join("\n");
+        let pos = plan.args.iter().position(|a| a == "--userType").unwrap();
+        assert_eq!(plan.args[pos + 1], "legacy");
+        assert!(joined.contains(&offline.profile.uuid));
     }
 
     #[test]

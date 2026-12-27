@@ -100,6 +100,58 @@ pub struct MinecraftSession {
     pub profile: McProfile,
     pub xuid: String,
     pub client_id: String,
+    /// true = offline/cracked-режим: `user_type=legacy`, токен не
+    /// проверяется Mojang, работают только локальные миры.
+    /// false = официальный MSA-сеанс.
+    pub offline: bool,
+}
+
+impl MinecraftSession {
+    /// Офлайн-сеанс для Minecraft Original без Microsoft-аккаунта.
+    /// Имя санитизируется под правила MC ([A-Za-z0-9_]{3,16}), UUID —
+    /// офлайн-UUID вида `UUID.nameUUIDFromBytes("OfflinePlayer:"+name)`
+    /// (MD5 + version/variant bits), совместимый с другими лаунчерами.
+    pub fn offline(raw_name: &str) -> Self {
+        let name = sanitize_mc_name(raw_name);
+        Self {
+            access_token: "0".repeat(32),
+            profile: McProfile {
+                uuid: offline_uuid(&name),
+                name,
+            },
+            xuid: "0".to_string(),
+            client_id: "offline".to_string(),
+            offline: true,
+        }
+    }
+}
+
+/// Приводит произвольное имя к правилам Minecraft: 3–16 символов
+/// [A-Za-z0-9_]. Неподходящие символы отбрасываются; при пустом
+/// результате — "Player".
+pub fn sanitize_mc_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(16)
+        .collect();
+    if cleaned.len() >= 3 {
+        cleaned
+    } else {
+        "Player".to_string()
+    }
+}
+
+/// Офлайн-UUID Minecraft: MD5("OfflinePlayer:" + name) с выставленными
+/// version=3 и IETF variant битами, 32 hex-символа без дефисов.
+pub fn offline_uuid(name: &str) -> String {
+    use md5::{Digest, Md5};
+    let mut hash = Md5::digest(format!("OfflinePlayer:{name}").as_bytes()).to_vec();
+    // Version 3 (name-based MD5) + IETF variant.
+    hash[6] = (hash[6] & 0x0f) | 0x30;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Persistent storage for the Microsoft refresh token. The production
@@ -507,6 +559,7 @@ fn complete_login(agent: &Agent, ms_token: &str) -> Result<MinecraftSession, Str
         profile,
         xuid: xsts.xuid,
         client_id: String::new(),
+        offline: false,
     })
 }
 
@@ -773,6 +826,32 @@ impl AuthManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_session_uuid_is_name_based() {
+        // Известная пара из Minecraft offline-mode: "OfflinePlayer:Player"
+        // → детерминированный UUID; одинаковое имя → одинаковый UUID.
+        let a = MinecraftSession::offline("Player");
+        let b = MinecraftSession::offline("Player");
+        assert!(a.offline);
+        assert_eq!(a.profile.name, "Player");
+        assert_eq!(a.profile.uuid, b.profile.uuid);
+        assert_eq!(a.profile.uuid.len(), 32);
+        assert!(a.profile.uuid.chars().all(|c| c.is_ascii_hexdigit()));
+        // Разные имена → разные UUID.
+        let c = MinecraftSession::offline("Steve");
+        assert_ne!(a.profile.uuid, c.profile.uuid);
+    }
+
+    #[test]
+    fn sanitize_mc_name_rules() {
+        assert_eq!(sanitize_mc_name("Steve_01"), "Steve_01");
+        assert_eq!(sanitize_mc_name("Владимир"), "Player"); // кириллица отбрасывается
+        assert_eq!(sanitize_mc_name("ab"), "Player");      // <3 символов
+        assert_eq!(sanitize_mc_name("a b-c.d"), "abcd");    // пробелы/дефисы убраны
+        let long = sanitize_mc_name(&"x".repeat(30));
+        assert_eq!(long.len(), 16);
+    }
 
     #[test]
     fn parses_device_code_response() {
