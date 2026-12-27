@@ -83,8 +83,9 @@ pub fn build_mesh(
                     } else {
                         neighbors.block_at(nx, ny, nz)
                     };
-                    // Грань нужна, только если сосед не сплошной.
-                    if block::is_solid(nid) {
+                    // Грань скрыта сплошным соседом или «той же»
+                    // прозрачной гранью (стекло/вода).
+                    if block::face_hidden(id, nid) {
                         continue;
                     }
                     let base = mesh.vertices.len() as u32;

@@ -18,8 +18,8 @@ use crate::block;
 pub const TILE: u32 = 16;
 /// Mip levels for a 16px tile: 16,8,4,2,1.
 pub const MIP_LEVELS: u32 = 5;
-/// Array layers: block ids 1..=9 × 3 face kinds = 27, rounded to 32.
-pub const LAYERS: u32 = 32;
+/// Array layers: block ids 1..=13 × 3 face kinds = 39, rounded to 48.
+pub const LAYERS: u32 = 48;
 
 /// Face kind within a block's 3-layer group.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,7 +94,7 @@ fn base_color(id: u8, kind: FaceKind) -> [f32; 3] {
 }
 
 /// Generate the 16×16 RGBA pixels for one tile.
-fn tile_pixels(id: u8, kind: FaceKind) -> [u8; (TILE * TILE * 4) as usize] {
+pub(crate) fn tile_pixels(id: u8, kind: FaceKind) -> [u8; (TILE * TILE * 4) as usize] {
     let mut px = [0u8; (TILE * TILE * 4) as usize];
     let base = base_color(id, kind);
     let seed = id as u32 * 7 + kind as u32;
@@ -106,10 +106,20 @@ fn tile_pixels(id: u8, kind: FaceKind) -> [u8; (TILE * TILE * 4) as usize] {
             px[i] = r;
             px[i + 1] = g;
             px[i + 2] = b;
-            px[i + 3] = 255;
+            px[i + 3] = tile_alpha(id);
         }
     }
     px
+}
+
+/// Alpha канала тайла: прозрачные блоки получают полупрозрачность,
+/// остальные — 255. Смешивание включено в render pipeline.
+fn tile_alpha(id: u8) -> u8 {
+    match id {
+        block::ids::GLASS => 72,
+        block::ids::WATER => 150,
+        _ => 255,
+    }
 }
 
 /// Per-pixel shading: palette color + deterministic noise + patterns.
@@ -161,6 +171,38 @@ fn shade_pixel(
             // High-contrast mottling.
             let j = (n - 0.5) * 0.5;
             col = [col[0] + j, col[1] + j, col[2] + j];
+        }
+        block::ids::COBBLESTONE => {
+            // Каменные «ячейки»: сетка 4px + шум внутри ячеек.
+            let cell = (x / 4 + y / 4) % 2;
+            let edge = x % 4 == 0 || y % 4 == 0;
+            let j = (n - 0.5) * 0.10 + if edge { -0.10 } else { cell as f32 * 0.05 };
+            col = [col[0] + j, col[1] + j, col[2] + j];
+        }
+        block::ids::GRAVEL => {
+            // Многоцветная галька: крупные пятна 3-4 цветов.
+            let pick = (hash2(x / 3, y / 3, seed) * 3.0) as u32;
+            let tone = match pick {
+                0 => [0.45, 0.42, 0.38],
+                1 => [0.60, 0.56, 0.50],
+                _ => [0.38, 0.36, 0.34],
+            };
+            col = [
+                tone[0] + (n2 - 0.5) * 0.08,
+                tone[1] + (n2 - 0.5) * 0.08,
+                tone[2] + (n2 - 0.5) * 0.08,
+            ];
+        }
+        block::ids::GLASS => {
+            // Почти прозрачное стекло: лёгкий голубой оттенок + блик.
+            let j = (n - 0.5) * 0.04;
+            col = [col[0] + j, col[1] + j, col[2] + j];
+        }
+        block::ids::WATER => {
+            // Вода: волнистые полосы + шум.
+            let wave = ((x + y / 2) % 8) as f32 / 8.0 * 0.08;
+            let j = (n - 0.5) * 0.06 + wave;
+            col = [col[0] + j, col[1] + j * 1.2, col[2] + j];
         }
         _ => {
             // Generic fine noise for stone/dirt/sand/snow.

@@ -132,7 +132,7 @@ fn build_dir(
                 let wy = ly;
                 let wz = base_z + lz;
                 let nid = world_at(neighbors, wx + sx, wy + sy, wz + sz);
-                if block::is_solid(nid) {
+                if block::face_hidden(id, nid) {
                     continue;
                 }
                 mask[v as usize * u_count + u as usize] = id as u16 + 1;

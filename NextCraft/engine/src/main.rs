@@ -11,9 +11,13 @@
 mod app;
 mod atlas;
 mod block;
+mod drops;
 mod gpu;
+mod inventory;
+mod items;
 mod player;
 mod telemetry;
+mod ui;
 mod worker;
 mod world;
 

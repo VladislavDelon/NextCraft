@@ -15,9 +15,13 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use wgpu::util::DeviceExt;
 
 use crate::block;
-use crate::gpu::Gpu;
+use crate::drops::Drops;
+use crate::gpu::{DebugVertex, Gpu};
+use crate::inventory::Inventory;
+use crate::items::{item_of_block, ItemStack};
 use crate::player::Player;
 use crate::telemetry::Telemetry;
+use crate::ui;
 use crate::world::mesh;
 use crate::world::greedy;
 use crate::world::{ChunkPos, ChunkState, World, CHUNK_SIZE, WORLD_HEIGHT};
@@ -58,7 +62,16 @@ pub struct App {
     bench_frames: u64,
     screenshot_done: bool,
     last_autosave: Instant,
-    selected_block: u8,
+    /// Инвентарь игрока (36 слотов, 9 hotbar).
+    inventory: Inventory,
+    /// Выброшенные предметы в мире.
+    drops: Drops,
+    /// Открыто ли окно инвентаря (E).
+    inv_open: bool,
+    /// Последняя позиция курсора в px (для кликов по слотам).
+    mouse_pos: (f32, f32),
+    /// Блок под прицелом (для wireframe-подсветки).
+    target_block: Option<(i32, i32, i32)>,
     draw_calls: u32,
 }
 
@@ -67,6 +80,15 @@ pub fn run(cli: Cli, world: World) -> Result<(), String> {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut player = Player::spawn(&world);
     load_player_state(&world.root, &mut player);
+    // Инвентарь: загружаем из мира; старые миры без inventory.json
+    // получают креативный набор (все placeable-блоки).
+    let mut inventory = crate::inventory::load_inventory(&world.root)
+        .unwrap_or_else(|| {
+            let mut inv = Inventory::default();
+            inv.creative_fill();
+            inv
+        });
+    inventory.select(0);
     let mut app = App {
         player,
         cli,
@@ -83,7 +105,11 @@ pub fn run(cli: Cli, world: World) -> Result<(), String> {
         bench_frames: 0,
         screenshot_done: false,
         last_autosave: Instant::now(),
-        selected_block: block::ids::STONE,
+        inventory,
+        drops: Drops::default(),
+        inv_open: false,
+        mouse_pos: (0.0, 0.0),
+        target_block: None,
         draw_calls: 0,
     };
     event_loop
@@ -104,6 +130,7 @@ impl App {
         self.bench_frames += 1;
 
         self.update_player(dt);
+        self.update_drops(dt);
         self.update_streaming();
         self.process_mesh_queue();
         self.maybe_autosave();
@@ -172,6 +199,21 @@ impl App {
         }
         self.player
             .update(&self.world, dt, mx, mz, jump && !self.player.fly, sprint);
+    }
+
+    /// Физика дропов + подбор в инвентарь. Непоместившийся остаток
+    /// возвращается в мир новым дропом у игрока.
+    fn update_drops(&mut self, dt: f64) {
+        let eye = self.player.eye_pos();
+        let picked = self.drops.update(&self.world, self.player.pos, eye, dt);
+        for stack in picked {
+            let left = self.inventory.add(stack);
+            if !left.is_empty() {
+                let dir = self.player.look_dir();
+                let pos = eye + dir * 1.5 + glam::DVec3::new(0.0, -0.3, 0.0);
+                self.drops.spawn(pos, left);
+            }
+        }
     }
 
     fn update_streaming(&mut self) {
@@ -275,6 +317,7 @@ impl App {
                 println!("[world] autosaved {saved} edited chunks");
             }
             save_player_state(&self.world.root, &self.player);
+            let _ = crate::inventory::save_inventory(&self.world.root, &self.inventory);
             self.last_autosave = Instant::now();
         }
     }
@@ -330,6 +373,25 @@ impl App {
         gpu.queue
             .write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
+        // Блок под прицелом — для wireframe-подсветки и взаимодействия.
+        self.target_block = if self.inv_open {
+            None
+        } else {
+            self.player
+                .raycast(&self.world, REACH)
+                .map(|(hit, _)| hit)
+        };
+
+        // UI-меш строим до заимствования encoder — данные CPU-side.
+        let size = window.inner_size();
+        let ui_mesh = ui::build_ui_mesh(
+            &self.inventory,
+            self.inv_open,
+            self.mouse_pos,
+            size.width as f32,
+            size.height as f32,
+        );
+
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
@@ -383,8 +445,56 @@ impl App {
                 pass.draw_indexed(0..chunk.indices, 0, 0..1);
                 draws += 1;
             }
+
+            // Wireframe-подсветка блока под прицелом.
+            if let Some((bx, by, bz)) = self.target_block {
+                let verts = debug_block_wire(bx, by, bz);
+                gpu.queue.write_buffer(
+                    &gpu.debug_vertex_buffer,
+                    0,
+                    bytemuck::cast_slice(&verts),
+                );
+                pass.set_pipeline(&gpu.debug_pipeline);
+                pass.set_vertex_buffer(0, gpu.debug_vertex_buffer.slice(..));
+                pass.draw(0..verts.len() as u32, 0..1);
+            }
         }
         self.draw_calls = draws;
+
+        // UI-проход: HUD/инвентарь поверх сцены, без depth-теста.
+        if !ui_mesh.vertices.is_empty() {
+            let n = ui_mesh.vertices.len().min(crate::gpu::UI_MAX_VERTS);
+            let ni = ui_mesh.indices.len().min(crate::gpu::UI_MAX_INDICES);
+            gpu.queue.write_buffer(
+                &gpu.ui_vertex_buffer,
+                0,
+                bytemuck::cast_slice(&ui_mesh.vertices[..n]),
+            );
+            gpu.queue.write_buffer(
+                &gpu.ui_index_buffer,
+                0,
+                bytemuck::cast_slice(&ui_mesh.indices[..ni]),
+            );
+            let mut ui_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            ui_pass.set_pipeline(&gpu.ui_pipeline);
+            ui_pass.set_bind_group(0, &gpu.ui_bind_group, &[]);
+            ui_pass.set_vertex_buffer(0, gpu.ui_vertex_buffer.slice(..));
+            ui_pass.set_index_buffer(gpu.ui_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            ui_pass.draw_indexed(0..ni as u32, 0, 0..1);
+        }
 
         // Скриншот: копируем кадр в staging buffer в том же submit.
         let mut staging = None;
@@ -612,6 +722,37 @@ fn aabb_in_frustum(planes: &[[f32; 4]; 6], min: [f32; 3], max: [f32; 3]) -> bool
     true
 }
 
+/// 12 рёбер куба 1×1 в позиции блока (слегка расширен, z-fighting safe).
+fn debug_block_wire(bx: i32, by: i32, bz: i32) -> Vec<DebugVertex> {
+    const E: f32 = 0.002;
+    let x0 = bx as f32 - E;
+    let y0 = by as f32 - E;
+    let z0 = bz as f32 - E;
+    let x1 = bx as f32 + 1.0 + E;
+    let y1 = by as f32 + 1.0 + E;
+    let z1 = bz as f32 + 1.0 + E;
+    let c = [0.05, 0.05, 0.08, 0.85];
+    let v = |x: f32, y: f32, z: f32| DebugVertex { pos: [x, y, z], color: c };
+    // Рёбра куба: 4 нижних, 4 верхних, 4 вертикальных.
+    let edges = [
+        // низ (y0)
+        ([x0, y0, z0], [x1, y0, z0]), ([x1, y0, z0], [x1, y0, z1]),
+        ([x1, y0, z1], [x0, y0, z1]), ([x0, y0, z1], [x0, y0, z0]),
+        // верх (y1)
+        ([x0, y1, z0], [x1, y1, z0]), ([x1, y1, z0], [x1, y1, z1]),
+        ([x1, y1, z1], [x0, y1, z1]), ([x0, y1, z1], [x0, y1, z0]),
+        // вертикали
+        ([x0, y0, z0], [x0, y1, z0]), ([x1, y0, z0], [x1, y1, z0]),
+        ([x1, y0, z1], [x1, y1, z1]), ([x0, y0, z1], [x0, y1, z1]),
+    ];
+    let mut out = Vec::with_capacity(24);
+    for (a, b) in edges {
+        out.push(v(a[0], a[1], a[2]));
+        out.push(v(b[0], b[1], b[2]));
+    }
+    out
+}
+
 // ---------------------------------------------------------------------
 // winit ApplicationHandler
 // ---------------------------------------------------------------------
@@ -650,6 +791,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => {
                 self.world.save_all();
                 save_player_state(&self.world.root, &self.player);
+                let _ = crate::inventory::save_inventory(&self.world.root, &self.inventory);
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
@@ -676,6 +818,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.mouse_pos = (position.x as f32, position.y as f32);
                 if self.pointer_locked {
                     if let Some(window) = &self.window {
                         let size = window.inner_size();
@@ -695,7 +838,7 @@ impl ApplicationHandler for App {
             WindowEvent::MouseWheel { delta, .. } => {
                 if let MouseScrollDelta::LineDelta(_, y) = delta {
                     let dir = if y > 0.0 { 1i32 } else { -1i32 };
-                    self.cycle_block(dir);
+                    self.inventory.cycle(dir);
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -721,6 +864,7 @@ impl ApplicationHandler for App {
                 );
                 self.world.save_all();
                 save_player_state(&self.world.root, &self.player);
+                let _ = crate::inventory::save_inventory(&self.world.root, &self.inventory);
                 std::process::exit(0);
             }
         }
@@ -730,38 +874,66 @@ impl ApplicationHandler for App {
 impl App {
     fn on_key_press(&mut self, code: KeyCode) {
         match code {
-            KeyCode::Escape => self.lock_pointer(false),
+            // E — открыть/закрыть инвентарь (курсор освобождается).
+            KeyCode::KeyE => self.toggle_inventory(),
+            // Escape: в инвентаре — закрыть; иначе отпустить курсор.
+            KeyCode::Escape => {
+                if self.inv_open {
+                    self.set_inventory_open(false);
+                } else {
+                    self.lock_pointer(false);
+                }
+            }
             KeyCode::KeyF => {
                 self.player.fly = !self.player.fly;
                 self.player.vel.y = 0.0;
                 println!("[player] fly={}", self.player.fly);
             }
+            // Q — выбросить весь выбранный стак.
+            KeyCode::KeyQ => {
+                if !self.inv_open {
+                    if let Some(stack) = self.inventory.drop_selected() {
+                        let eye = self.player.eye_pos();
+                        let pos = eye + self.player.look_dir() * 1.5
+                            + glam::DVec3::new(0.0, -0.4, 0.0);
+                        self.drops.spawn(pos, stack);
+                    }
+                }
+            }
             KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4
             | KeyCode::Digit5 | KeyCode::Digit6 | KeyCode::Digit7 | KeyCode::Digit8
             | KeyCode::Digit9 => {
-                let idx = digit_index(code).unwrap_or(0);
-                self.selected_block = block::HOTBAR[idx];
-                println!(
-                    "[player] selected {} ({})",
-                    self.selected_block,
-                    block::BLOCKS[self.selected_block as usize].name
-                );
+                if let Some(idx) = digit_index(code) {
+                    self.inventory.select(idx);
+                }
             }
             _ => {}
         }
     }
 
-    fn cycle_block(&mut self, dir: i32) {
-        let n = block::HOTBAR.len() as i32;
-        let cur = block::HOTBAR
-            .iter()
-            .position(|&b| b == self.selected_block)
-            .unwrap_or(2) as i32;
-        let next = (cur + dir).rem_euclid(n) as usize;
-        self.selected_block = block::HOTBAR[next];
+    fn toggle_inventory(&mut self) {
+        self.set_inventory_open(!self.inv_open);
+    }
+
+    fn set_inventory_open(&mut self, open: bool) {
+        self.inv_open = open;
+        // Инвентарь требует свободного курсора; закрытие — обратно в lock.
+        if let Some(window) = &self.window {
+            let _ = window.set_cursor_grab(if open {
+                CursorGrabMode::None
+            } else {
+                CursorGrabMode::Locked
+            });
+            window.set_cursor_visible(open);
+        }
+        self.pointer_locked = !open;
     }
 
     fn on_mouse_press(&mut self, button: MouseButton) {
+        if self.inv_open {
+            self.on_inventory_click(button);
+            return;
+        }
         if !self.pointer_locked {
             self.lock_pointer(true);
             return;
@@ -773,6 +945,31 @@ impl App {
         }
     }
 
+    /// Клик в окне инвентаря: слот → move/merge/split; вне панели →
+    /// бросить предмет «с курсора» в мир.
+    fn on_inventory_click(&mut self, button: MouseButton) {
+        let right = button == MouseButton::Right;
+        let Some(window) = &self.window else { return };
+        let size = window.inner_size();
+        let hit = ui::slot_at(
+            self.mouse_pos.0,
+            self.mouse_pos.1,
+            size.width as f32,
+            size.height as f32,
+        );
+        if let Some(idx) = hit {
+            self.inventory.click(idx, right);
+        } else if let Some(stack) = self.inventory.drop_carried() {
+            // Клик вне панели — выбросить carried-стак.
+            let eye = self.player.eye_pos();
+            let pos = eye + self.player.look_dir() * 2.0
+                + glam::DVec3::new(0.0, -0.5, 0.0);
+            self.drops.spawn(pos, stack);
+        }
+    }
+
+    /// ЛКМ: разрушить блок под прицелом. Дроп — в инвентарь,
+    /// при переполнении — в мир.
     fn break_block(&mut self) {
         let Some(((x, y, z), _)) = self.player.raycast(&self.world, REACH) else {
             return;
@@ -782,9 +979,19 @@ impl App {
             return;
         }
         self.world.set_block(x, y, z, block::AIR);
+        let stack = ItemStack::new(item_of_block(id), 1);
+        let left = self.inventory.add(stack);
+        if !left.is_empty() {
+            let pos = glam::DVec3::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+            self.drops.spawn(pos, left);
+        }
     }
 
+    /// ПКМ: установить блок из выбранного слота hotbar.
     fn place_block(&mut self) {
+        let Some(b) = self.inventory.selected_block() else {
+            return;
+        };
         let Some((_, (px, py, pz))) = self.player.raycast(&self.world, REACH) else {
             return;
         };
@@ -799,7 +1006,9 @@ impl App {
         if overlap || self.world.get_block(px, py, pz) != block::AIR {
             return;
         }
-        self.world.set_block(px, py, pz, self.selected_block);
+        if self.world.set_block(px, py, pz, b) {
+            self.inventory.consume_selected(1);
+        }
     }
 
     fn lock_pointer(&mut self, locked: bool) {
