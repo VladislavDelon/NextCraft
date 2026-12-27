@@ -78,6 +78,6 @@ cargo build --release
 .\target\release\nextcraft-engine.exe --world NAME     # world name (default: test)
 ```
 
-Layout: `src/app.rs` (event loop, chunk streaming, render), `src/gpu.rs` (wgpu init/pipeline), `src/shader.wgsl`, `src/player.rs` (FPS controller + AABB collision), `src/telemetry.rs` (FPS/frame time/1% low/CPU/RAM/draw calls), `src/block.rs`, `src/world/{mod,gen,mesh,save}.rs` (16x16 chunks, greedy-ish face culling mesher, own `NCE1`-style chunk save format).
+Layout: `src/app.rs` (event loop, chunk streaming, render), `src/gpu.rs` (wgpu init/pipeline), `src/shader.wgsl`, `src/player.rs` (FPS controller + AABB collision), `src/telemetry.rs` (FPS/frame time/1% low/CPU/RAM/draw calls), `src/block.rs`, `src/atlas.rs` (procedural texture_2d_array, 16px tiles, mipmaps), `src/worker.rs` (multithreaded chunk WorkerPool — the only generation path), `src/world/{mod,gen,mesh,greedy,save}.rs` (16x16 chunks, greedy meshing default with `--naive-mesh` fallback, own `NCE1`-style chunk save format).
 
 Note: Gradle tasks need `JAVA_HOME` pointing at JDK 21+ (`JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"`), otherwise `runBridge` fails with `UnsupportedClassVersionError`.
