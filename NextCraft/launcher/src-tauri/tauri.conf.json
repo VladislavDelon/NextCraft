@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "NextCraft Launcher",
-        "width": 1280,
-        "height": 800,
-        "minWidth": 1000,
-        "minHeight": 650,
+        "width": 1050,
+        "height": 680,
+        "minWidth": 900,
+        "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
         "center": true
@@ -27,7 +27,8 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
-      "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe"
+      "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe",
+      "Start NextCraft.bat": "Start NextCraft.bat"
     }
   }
 }
