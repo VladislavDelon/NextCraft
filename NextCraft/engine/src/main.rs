@@ -13,6 +13,7 @@ mod block;
 mod gpu;
 mod player;
 mod telemetry;
+mod worker;
 mod world;
 
 use std::path::PathBuf;

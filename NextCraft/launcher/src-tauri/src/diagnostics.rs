@@ -16,6 +16,15 @@ pub struct CheckItem {
     /// "ok" | "warn" | "error" | "info" | "skip"
     pub status: String,
     pub detail: String,
+    /// Health-center grouping ("launcher", "storage", "java", ...).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub component: String,
+    /// Stable machine-readable error code, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Suggested remediation shown to the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommendation: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -40,6 +49,21 @@ impl DiagnosticsReport {
     }
 
     fn push(&mut self, name: &str, status: &str, detail: impl Into<String>) {
+        self.push_ex(name, status, detail, "", None, None);
+    }
+
+    /// Rich variant used by the L19 health center: component grouping,
+    /// stable error codes and remediation hints.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_ex(
+        &mut self,
+        name: &str,
+        status: &str,
+        detail: impl Into<String>,
+        component: &str,
+        code: Option<&str>,
+        recommendation: Option<&str>,
+    ) {
         match status {
             "ok" => self.ok += 1,
             "warn" => self.warnings += 1,
@@ -50,6 +74,9 @@ impl DiagnosticsReport {
             name: name.to_string(),
             status: status.to_string(),
             detail: detail.into(),
+            component: component.to_string(),
+            code: code.map(str::to_string),
+            recommendation: recommendation.map(str::to_string),
         });
     }
 }

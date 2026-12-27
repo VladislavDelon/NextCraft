@@ -508,6 +508,11 @@ export interface CheckItem {
   /** "ok" | "warn" | "error" | "info" | "skip" */
   status: string;
   detail: string;
+  /** Health-center grouping ("launcher", "storage", "java", ...). */
+  component?: string;
+  /** Stable machine-readable error code, when applicable. */
+  code?: string;
+  recommendation?: string;
 }
 
 export interface DiagnosticsReport {
@@ -516,6 +521,56 @@ export interface DiagnosticsReport {
   warnings: number;
   errors: number;
   items: CheckItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Stage L19 — System Health Center + launcher logs
+// ---------------------------------------------------------------------------
+
+export interface HealthStatus {
+  /** "idle" | "running" | "done" | "cancelled" | "error" */
+  state: string;
+  percent: number;
+  currentComponent: string;
+  items: CheckItem[];
+  ok: number;
+  warnings: number;
+  errors: number;
+  skipped: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  reportPath: string | null;
+  error: string | null;
+}
+
+export interface HealthReportSummary {
+  file: string;
+  checkedAt: string;
+  ok: number;
+  warnings: number;
+  errors: number;
+  total: number;
+}
+
+export interface LogFileInfo {
+  name: string;
+  size: number;
+  modified: number | null;
+}
+
+export interface LogEntry {
+  ts: string;
+  level: string;
+  component: string;
+  message: string;
+}
+
+export interface LogReadResult {
+  file: string;
+  totalLines: number;
+  returned: number;
+  truncated: boolean;
+  entries: LogEntry[];
 }
 
 export interface ResolvedModFile {

@@ -11,6 +11,7 @@ import {
   listEngineWorlds,
   listInstances,
   listWorlds,
+  startHealthCheck,
   stopGame,
 } from '../api';
 import type {
@@ -217,6 +218,16 @@ export default function HomePage({ onNavigate }: Props) {
           <p>Ваши игры NextCraft — выберите конфигурацию и запускайте.</p>
         </div>
         <div className="page-header__actions">
+          <button
+            type="button"
+            className="button button--ghost"
+            onClick={() => {
+              startHealthCheck().catch(() => {});
+              onNavigate('diagnostics');
+            }}
+          >
+            Проверить систему
+          </button>
           <button type="button" className="button button--ghost" onClick={() => onNavigate('settings')}>
             Настройки
           </button>

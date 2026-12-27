@@ -1242,3 +1242,121 @@ pub fn set_user_settings(settings: serde_json::Value) -> Result<serde_json::Valu
     crate::users::save_user_settings(&root, &settings)?;
     Ok(settings)
 }
+
+// ---------------------------------------------------------------------------
+// Stage L19 — System Health Center + launcher logs
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn start_health_check(
+    manager: tauri::State<'_, crate::health::HealthManager>,
+) -> Result<(), String> {
+    let root = paths::data_root()?;
+    manager.start(root)
+}
+
+#[tauri::command]
+pub fn health_status(
+    manager: tauri::State<'_, crate::health::HealthManager>,
+) -> crate::health::HealthStatus {
+    manager.status()
+}
+
+#[tauri::command]
+pub fn cancel_health_check(
+    manager: tauri::State<'_, crate::health::HealthManager>,
+) -> bool {
+    manager.cancel()
+}
+
+#[tauri::command]
+pub fn list_health_reports() -> Vec<crate::health::HealthReportSummary> {
+    let root = paths::data_root().unwrap_or_default();
+    crate::health::list_reports(&root)
+}
+
+#[tauri::command]
+pub fn get_health_report(file: String) -> Result<serde_json::Value, String> {
+    let root = paths::data_root()?;
+    crate::health::read_report(&root, &file)
+}
+
+#[tauri::command]
+pub fn list_log_files(
+    logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
+) -> Vec<crate::logging::LogFileInfo> {
+    logs.as_ref()
+        .map(|m| m.list_files())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn read_launcher_log(
+    file: String,
+    level: Option<String>,
+    component: Option<String>,
+    query: Option<String>,
+    max_lines: Option<usize>,
+    logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
+) -> Result<crate::logging::LogReadResult, String> {
+    let mgr = logs.as_ref().ok_or_else(|| "logging unavailable".to_string())?;
+    let level = level
+        .as_deref()
+        .and_then(|l| crate::logging::Level::from_str(&l.to_uppercase()));
+    mgr.read(
+        &file,
+        level,
+        component.as_deref(),
+        query.as_deref(),
+        max_lines.unwrap_or(500),
+    )
+}
+
+#[tauri::command]
+pub fn export_launcher_logs(
+    logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
+) -> Result<String, String> {
+    let mgr = logs.as_ref().ok_or_else(|| "logging unavailable".to_string())?;
+    let path = mgr.export_zip()?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub fn frontend_log_event(
+    level: String,
+    component: Option<String>,
+    message: String,
+    logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
+) {
+    if let Some(mgr) = logs.as_ref() {
+        let lvl = crate::logging::Level::from_str(&level.to_uppercase())
+            .unwrap_or(crate::logging::Level::Info);
+        mgr.write(
+            crate::logging::LogFile::Frontend,
+            lvl,
+            component.as_deref().unwrap_or("ui"),
+            &message,
+        );
+    }
+}
+
+#[tauri::command]
+pub fn open_logs_folder(
+    logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
+) -> Result<(), String> {
+    let mgr = logs.as_ref().ok_or_else(|| "logging unavailable".to_string())?;
+    let dir = mgr.dir().to_path_buf();
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("open {}: {e}", dir.display()))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("open folder is only supported on Windows".to_string())
+    }
+}

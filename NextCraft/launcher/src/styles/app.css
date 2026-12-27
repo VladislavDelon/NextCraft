@@ -1954,7 +1954,7 @@ select {
   }
 }
 
-/* --- Brand / hero gradient accents --- */
+/* --- Brand / hero gradient accents (replaced by brand-bg.svg) --- */
 .sidebar__brand {
   position: relative;
 }
@@ -1969,12 +1969,7 @@ select {
   background: linear-gradient(90deg, transparent, rgba(52, 211, 153, 0.4), transparent);
 }
 
-.hero {
-  background:
-    radial-gradient(900px 380px at 85% -10%, rgba(45, 212, 191, 0.12) 0%, transparent 55%),
-    radial-gradient(700px 300px at 0% 110%, rgba(52, 211, 153, 0.08) 0%, transparent 60%),
-    linear-gradient(180deg, var(--card) 0%, var(--card-2) 100%);
-}
+/* NOTE: hero background uses brand-bg.svg (see Stage L19 rules) */
 
 .hero__play {
   background: linear-gradient(180deg, var(--accent) 0%, var(--accent-strong) 100%);
@@ -2415,4 +2410,220 @@ select {
   .logo-glow {
     animation: none;
   }
+}
+
+/* ==========================================================================
+   Stage L19 — Brand background, Health Center, launcher logs
+   ========================================================================== */
+
+/* --- Brand hero background (public/brand-bg.svg + animated light blobs) --- */
+.hero {
+  background-image:
+    radial-gradient(900px 380px at 85% -10%, rgba(45, 212, 191, 0.14) 0%, transparent 55%),
+    radial-gradient(700px 300px at 0% 110%, rgba(52, 211, 153, 0.1) 0%, transparent 60%),
+    url('/brand-bg.svg');
+  background-size: cover, cover, cover;
+  background-position: center;
+}
+
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(340px 200px at 20% 30%, rgba(52, 211, 153, 0.10) 0%, transparent 70%),
+    radial-gradient(420px 260px at 75% 65%, rgba(45, 212, 191, 0.09) 0%, transparent 70%);
+  animation: hero-drift 26s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+@keyframes hero-drift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(3%, -2%, 0) scale(1.06); }
+  100% { transform: translate3d(-2%, 3%, 0) scale(1.02); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero::before { animation: none; }
+}
+
+/* --- Tabs --- */
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  appearance: none;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.85rem;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.tab:hover { color: var(--text); }
+
+.tab--active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+/* --- Health Center --- */
+.health-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.health-summary__progress {
+  flex: 1;
+  min-width: 220px;
+}
+
+.health-summary__counts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.health-group {
+  margin-bottom: 16px;
+}
+
+.health-group__title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.diag-item__body {
+  flex: 1;
+  min-width: 0;
+}
+
+.diag-item__recommendation {
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--accent);
+}
+
+/* --- Log viewer --- */
+.logs-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.logs-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.log-viewer {
+  background: #0a0c10;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  max-height: 480px;
+  overflow: auto;
+  font-family: var(--font-mono, 'JetBrains Mono', monospace);
+  font-size: 0.76rem;
+}
+
+.log-entry {
+  display: flex;
+  gap: 10px;
+  padding: 3px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.log-entry:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.log-entry__ts {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.log-entry__level {
+  width: 52px;
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+.log-entry__level--debug { color: #8b93a7; }
+.log-entry__level--info { color: #6ee7b7; }
+.log-entry__level--warn { color: #fbbf24; }
+.log-entry__level--error { color: #f87171; }
+.log-entry__level--fatal { color: #ef4444; }
+
+.log-entry__component {
+  color: #7dd3fc;
+  flex-shrink: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.log-entry__message {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Error boundary --- */
+.error-boundary {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg, #0b0d12);
+  padding: 24px;
+}
+
+.error-boundary__card {
+  max-width: 460px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 32px;
+  box-shadow: var(--shadow);
+}
+
+.error-boundary__card h1 {
+  font-size: 1.3rem;
+  margin-bottom: 10px;
+}
+
+.error-boundary__card p {
+  color: var(--muted);
+  line-height: 1.5;
+  margin-bottom: 12px;
+}
+
+.error-boundary__actions {
+  margin-top: 18px;
 }

@@ -24,12 +24,16 @@ import type {
   GameDiagnostics,
   GameStatus,
   GuestProfile,
+  HealthReportSummary,
+  HealthStatus,
   InstallState,
   Instance,
   InstalledMod,
   JavaInfo,
   LaunchInfo,
   LegacyDataInfo,
+  LogFileInfo,
+  LogReadResult,
   MigrationReport,
   Modpack,
   ModpackSummary,
@@ -525,4 +529,68 @@ export function getUserSettings(): Promise<Record<string, unknown>> {
 
 export function setUserSettings(settings: Record<string, unknown>): Promise<Record<string, unknown>> {
   return invoke<Record<string, unknown>>('set_user_settings', { settings });
+}
+
+// ---------------------------------------------------------------------------
+// Stage L19 — System Health Center + launcher logs
+// ---------------------------------------------------------------------------
+
+export function startHealthCheck(): Promise<void> {
+  return invoke<void>('start_health_check');
+}
+
+export function healthStatus(): Promise<HealthStatus> {
+  return invoke<HealthStatus>('health_status');
+}
+
+export function cancelHealthCheck(): Promise<boolean> {
+  return invoke<boolean>('cancel_health_check');
+}
+
+export function listHealthReports(): Promise<HealthReportSummary[]> {
+  return invoke<HealthReportSummary[]>('list_health_reports');
+}
+
+export function getHealthReport(file: string): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('get_health_report', { file });
+}
+
+export function listLogFiles(): Promise<LogFileInfo[]> {
+  return invoke<LogFileInfo[]>('list_log_files');
+}
+
+export function readLauncherLog(
+  file: string,
+  level?: string,
+  component?: string,
+  query?: string,
+  maxLines?: number,
+): Promise<LogReadResult> {
+  return invoke<LogReadResult>('read_launcher_log', {
+    file,
+    level: level ?? null,
+    component: component ?? null,
+    query: query ?? null,
+    maxLines: maxLines ?? null,
+  });
+}
+
+export function exportLauncherLogs(): Promise<string> {
+  return invoke<string>('export_launcher_logs');
+}
+
+export function frontendLogEvent(
+  level: string,
+  component: string | undefined,
+  message: string,
+): Promise<void> {
+  return invoke<void>('frontend_log_event', {
+    level,
+    component: component ?? null,
+    message,
+  });
+}
+
+export function openLogsFolder(): Promise<void> {
+  return invoke<void>('open_logs_folder');
 }

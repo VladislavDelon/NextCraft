@@ -9,10 +9,12 @@ mod download;
 mod engine;
 mod fabric;
 mod guest;
+mod health;
 mod installer;
 mod instances;
 mod java;
 mod launch;
+mod logging;
 mod minecraft;
 mod modpacks;
 mod modrinth;
@@ -27,13 +29,22 @@ mod worlds;
 fn main() {
     let data_root = paths::data_root().expect("failed to resolve data root");
 
-    // Launcher log inside the portable data dir; stderr stays as a
-    // secondary sink for dev runs.
-    let _ = std::fs::create_dir_all(data_root.join("logs"));
+    // Stage L19: unified launcher logging under data/logs/ (5 files,
+    // rotation, secret masking) + panic capture into crash.log.
+    let log_manager = std::sync::Arc::new(
+        logging::LogManager::new(&data_root)
+            .or_else(|_| logging::LogManager::new(&std::env::temp_dir()))
+            .expect("failed to init logging"),
+    );
+    logging::install_panic_hook();
+    logging::log_event(logging::Level::Info, "app", "launcher starting");
+
+    // Rust tracing events go to backend.log; launcher.log is reserved for
+    // high-level app events written through the LogManager.
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(data_root.join("logs").join("launcher.log"))
+        .open(data_root.join("logs").join("backend.log"))
         .ok();
 
     use tracing_subscriber::layer::SubscriberExt;
@@ -45,12 +56,16 @@ fn main() {
         .with(tracing_subscriber::fmt::layer());
     if let Some(file) = log_file {
         registry
-            .with(tracing_subscriber::fmt::layer().with_writer(move || -> Box<dyn std::io::Write + Send> {
-                match file.try_clone() {
-                    Ok(clone) => Box::new(clone),
-                    Err(_) => Box::new(std::io::sink()),
-                }
-            }))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(move || -> Box<dyn std::io::Write + Send> {
+                        match file.try_clone() {
+                            Ok(clone) => Box::new(clone),
+                            Err(_) => Box::new(std::io::sink()),
+                        }
+                    }),
+            )
             .init();
     } else {
         registry.init();
@@ -93,6 +108,8 @@ fn main() {
         .manage(installer::InstallManager::new(data_root.clone()))
         .manage(launch::LaunchManager::new(data_root.clone()))
         .manage(engine::EngineManager::new())
+        .manage(health::HealthManager::new())
+        .manage(Some(log_manager))
         .manage(auth_manager)
         .invoke_handler(tauri::generate_handler![
             commands::get_app_info,
@@ -193,6 +210,16 @@ fn main() {
             commands::save_diagnostics_report,
             commands::get_user_settings,
             commands::set_user_settings,
+            commands::start_health_check,
+            commands::health_status,
+            commands::cancel_health_check,
+            commands::list_health_reports,
+            commands::get_health_report,
+            commands::list_log_files,
+            commands::read_launcher_log,
+            commands::export_launcher_logs,
+            commands::frontend_log_event,
+            commands::open_logs_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");

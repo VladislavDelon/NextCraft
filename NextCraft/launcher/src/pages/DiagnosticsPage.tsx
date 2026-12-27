@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toastError, toastOk } from '../components/Toast';
+import HealthCenter from '../components/HealthCenter';
+import LogsPanel from '../components/LogsPanel';
 import * as api from '../api';
 import type {
   DiagnosticsReport,
@@ -63,14 +65,15 @@ function ReportView({ report }: { report: DiagnosticsReport }) {
 // Page
 // ---------------------------------------------------------------------------
 
+type DiagTab = 'health' | 'logs' | 'checks';
+
 export default function DiagnosticsPage() {
+  const [tab, setTab] = useState<DiagTab>('health');
+  const [healthAutoStart, setHealthAutoStart] = useState(0);
   const [instances, setInstances] = useState<Instance[]>([]);
   const [instanceId, setInstanceId] = useState('');
   const [worlds, setWorlds] = useState<WorldInfo[]>([]);
   const [worldKey, setWorldKey] = useState(''); // "instanceId/world"
-
-  const [sysReport, setSysReport] = useState<DiagnosticsReport | null>(null);
-  const [sysRunning, setSysRunning] = useState(false);
 
   const [verify, setVerify] = useState<VerifyReport | null>(null);
   const [verifyRunning, setVerifyRunning] = useState(false);
@@ -145,15 +148,9 @@ export default function DiagnosticsPage() {
 
   useEffect(refreshInstance, [refreshInstance]);
 
-  const runSystem = async () => {
-    setSysRunning(true);
-    try {
-      setSysReport(await api.runSystemDiagnostics());
-    } catch (err) {
-      toastError(String(err));
-    } finally {
-      setSysRunning(false);
-    }
+  const quickHealthCheck = () => {
+    setTab('health');
+    setHealthAutoStart((n) => n + 1);
   };
 
   const runVerify = async () => {
@@ -206,50 +203,69 @@ export default function DiagnosticsPage() {
           <button
             type="button"
             className="button button--primary button--lg diag-run-btn"
-            onClick={runSystem}
-            disabled={sysRunning}
+            onClick={quickHealthCheck}
           >
-            {sysRunning ? 'Проверка…' : 'Проверить систему'}
+            Проверить систему
           </button>
         </div>
       </header>
 
-      {/* ---------------- System report ---------------- */}
-      <section className="section-card">
-        <header className="section-card__header">
-          <h3>Система и лаунчер</h3>
-          <p>Целостность файлов лаунчера, структура data-директорий, Java, Engine.</p>
-        </header>
-        <div className="section-card__body">
-          {!sysReport && !sysRunning && (
-            <p className="muted">Нажмите «Проверить систему», чтобы запустить проверки.</p>
-          )}
-          {sysRunning && <p className="muted">Выполняются проверки…</p>}
-          {sysReport && (
-            <>
-              <ReportView report={sysReport} />
-              <div className="install-actions" style={{ marginTop: 12 }}>
-                <button
-                  type="button"
-                  className="button button--ghost button--sm"
-                  onClick={runSystem}
-                  disabled={sysRunning}
-                >
-                  Повторить
-                </button>
-                <button
-                  type="button"
-                  className="button button--ghost button--sm"
-                  onClick={() => saveReport(sysReport, 'Системный отчёт')}
-                >
-                  Сохранить отчёт
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      </section>
+      <div className="tabs">
+        <button
+          type="button"
+          className={`tab ${tab === 'health' ? 'tab--active' : ''}`}
+          onClick={() => setTab('health')}
+        >
+          Центр здоровья
+        </button>
+        <button
+          type="button"
+          className={`tab ${tab === 'logs' ? 'tab--active' : ''}`}
+          onClick={() => setTab('logs')}
+        >
+          Логи лаунчера
+        </button>
+        <button
+          type="button"
+          className={`tab ${tab === 'checks' ? 'tab--active' : ''}`}
+          onClick={() => setTab('checks')}
+        >
+          Точечные проверки
+        </button>
+      </div>
 
+      {tab === 'health' && (
+        <section className="section-card">
+          <header className="section-card__header">
+            <h3>System Health Center</h3>
+            <p>
+              Полная самодиагностика лаунчера: компоненты A–H, прогресс в реальном
+              времени, JSON-отчёты в data/logs/diagnostics/.
+            </p>
+          </header>
+          <div className="section-card__body">
+            <HealthCenter autoStart={healthAutoStart} />
+          </div>
+        </section>
+      )}
+
+      {tab === 'logs' && (
+        <section className="section-card">
+          <header className="section-card__header">
+            <h3>Логи лаунчера</h3>
+            <p>
+              Логи самого NextCraft (не Minecraft): launcher, frontend, backend,
+              diagnostics, crash. Секреты маскируются при записи и экспорте.
+            </p>
+          </header>
+          <div className="section-card__body">
+            <LogsPanel />
+          </div>
+        </section>
+      )}
+
+      {tab === 'checks' && (
+        <>
       {/* ---------------- Instance checks ---------------- */}
       <section className="section-card">
         <header className="section-card__header">
@@ -535,6 +551,8 @@ export default function DiagnosticsPage() {
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

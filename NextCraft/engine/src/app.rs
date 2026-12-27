@@ -19,6 +19,7 @@ use crate::gpu::Gpu;
 use crate::player::Player;
 use crate::telemetry::Telemetry;
 use crate::world::mesh;
+use crate::world::greedy;
 use crate::world::{ChunkPos, ChunkState, World, CHUNK_SIZE, WORLD_HEIGHT};
 use crate::Cli;
 
@@ -181,14 +182,28 @@ impl App {
             self.player.pos.z.floor() as i32,
         );
         let needed = self.world.update_streaming(pchunk, self.render_distance());
-        // Запрашиваем ограниченно за кадр; остальные останутся кандидатами.
-        if self.world.worker.queued < 2048 {
-            for pos in needed.into_iter().take(STREAM_PER_FRAME) {
-                self.world.in_flight.insert(pos);
-                self.world.worker.request(pos);
+
+        // Submit jobs to worker pool with priority based on distance
+        let submitted = self.world.submit_to_worker_pool(pchunk, self.render_distance());
+
+        // Also poll the legacy single worker for backward compatibility
+        #[allow(deprecated)]
+        {
+            if self.world.worker.queued < 2048 {
+                for pos in needed.into_iter().take(STREAM_PER_FRAME) {
+                    if !self.world.in_flight.contains(&pos) {
+                        self.world.in_flight.insert(pos);
+                        self.world.worker.request(pos);
+                    }
+                }
             }
         }
+
+        // Poll both worker systems for results
+        self.world.poll_worker_pool();
+        #[allow(deprecated)]
         self.world.poll_worker();
+
         // Выгрузка: wanted + кольцо 2 чанка запаса (граням нужно время
         // на перемешивание до исчезновения соседа).
         let mut keep = HashSet::with_capacity(self.world.wanted.len() * 4);
@@ -222,6 +237,7 @@ impl App {
             let mesh_data = {
                 let w = &self.world;
                 let c = w.chunks.get(&pos).expect("chunk checked above");
+                // Use naive meshing for now (greedy is experimental)
                 mesh::build_mesh(pos.x, pos.z, &c.blocks, w)
             };
             if mesh_data.is_empty() {

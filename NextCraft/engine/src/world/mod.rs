@@ -2,6 +2,7 @@
 //! игрока, сохранение/загрузка в собственном формате NCE1.
 
 pub mod gen;
+pub mod greedy;
 pub mod mesh;
 pub mod save;
 
@@ -54,11 +55,15 @@ pub struct Chunk {
 }
 
 /// Задание для worker-потока: загрузить с диска или сгенерировать.
+/// Deprecated: use worker::ChunkJob instead.
+#[deprecated(note = "Use worker::ChunkJob")]
 pub enum Job {
     LoadOrGenerate(ChunkPos),
 }
 
 /// Результат worker-потока.
+/// Deprecated: use worker::ChunkResult instead.
+#[deprecated(note = "Use worker::ChunkResult")]
 pub struct JobResult {
     pub pos: ChunkPos,
     pub blocks: Box<[u8]>,
@@ -68,6 +73,9 @@ pub struct JobResult {
     pub elapsed_ns: u128,
 }
 
+/// Single-threaded worker (legacy, kept for compatibility).
+/// Deprecated: use worker::WorkerPool instead.
+#[deprecated(note = "Use worker::WorkerPool")]
 pub struct Worker {
     tx: mpsc::Sender<Job>,
     pub rx: mpsc::Receiver<JobResult>,
@@ -75,6 +83,7 @@ pub struct Worker {
     pub queued: usize,
 }
 
+#[allow(deprecated)]
 impl Worker {
     pub fn spawn(world_dir: PathBuf, seed: u64) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<Job>();
@@ -130,7 +139,10 @@ pub struct World {
     dirty_save: HashSet<ChunkPos>,
     /// Актуальное множество нужных чанков (обновляется каждый кадр).
     pub wanted: HashSet<ChunkPos>,
+    #[allow(deprecated)]
     pub worker: Worker,
+    /// New worker pool (optional, for multithreaded generation).
+    pub worker_pool: Option<crate::worker::WorkerPool>,
     /// Счётчики для телеметрии.
     pub stats_generated: u64,
     pub stats_loaded_disk: u64,
@@ -169,6 +181,15 @@ impl World {
         std::fs::create_dir_all(&chunks_dir)
             .map_err(|e| format!("create {}: {e}", chunks_dir.display()))?;
         let worker_dir = chunks_dir.clone();
+
+        // Initialize worker pool for multithreaded chunk generation
+        let worker_pool = crate::worker::WorkerPool::new(
+            worker_dir.clone(),
+            seed,
+            crate::worker::WorkerPoolConfig::default(),
+        );
+
+        #[allow(deprecated)]
         Ok(Self {
             root: dir.clone(),
             dir: chunks_dir,
@@ -180,6 +201,7 @@ impl World {
             dirty_save: HashSet::new(),
             wanted: HashSet::new(),
             worker: Worker::spawn(worker_dir, seed),
+            worker_pool: Some(worker_pool),
             stats_generated: 0,
             stats_loaded_disk: 0,
             stats_unloaded: 0,
@@ -361,6 +383,107 @@ impl World {
             }
         }
         to_request
+    }
+
+    /// Submit chunk jobs to the worker pool with priority based on distance.
+    /// Returns the number of jobs successfully submitted.
+    pub fn submit_to_worker_pool(&mut self, center: ChunkPos, radius: i32) -> usize {
+        let mut submitted = 0;
+        let mut jobs = Vec::new();
+
+        // Collect all wanted chunks that aren't loaded or in flight
+        for &pos in &self.wanted {
+            if !self.chunks.contains_key(&pos) && !self.in_flight.contains(&pos) {
+                // Calculate priority based on distance from center
+                let dx = pos.x - center.x;
+                let dz = pos.z - center.z;
+                let dist = (dx * dx + dz * dz) as i32;
+
+                let priority = if dist <= 4 {
+                    crate::worker::Priority::Critical
+                } else if dist <= 16 {
+                    crate::worker::Priority::High
+                } else if dist <= 64 {
+                    crate::worker::Priority::Normal
+                } else {
+                    crate::worker::Priority::Low
+                };
+
+                jobs.push(crate::worker::ChunkJob {
+                    pos,
+                    priority,
+                    try_load: true,
+                });
+            }
+        }
+
+        // Submit jobs to worker pool
+        if let Some(ref mut pool) = self.worker_pool {
+            for job in jobs {
+                let pos = job.pos;
+                if pool.submit(job) {
+                    self.in_flight.insert(pos);
+                    submitted += 1;
+                }
+            }
+        }
+
+        submitted
+    }
+
+    /// Poll worker pool for completed results.
+    /// Returns the number of results processed.
+    pub fn poll_worker_pool(&mut self) -> usize {
+        let mut processed = 0;
+        let mut results = Vec::new();
+
+        // Collect all available results first to avoid borrow issues
+        if let Some(ref mut pool) = self.worker_pool {
+            while let Ok(result) = pool.result_rx.try_recv() {
+                pool.complete(result.pos);
+                results.push(result);
+            }
+        }
+
+        // Process results
+        for result in results {
+            self.in_flight.remove(&result.pos);
+            self.stats_gen_ns_total += result.elapsed_ns;
+
+            if result.generated {
+                self.stats_generated += 1;
+            } else {
+                self.stats_loaded_disk += 1;
+            }
+
+            // Only process if still wanted
+            if !self.wanted.contains(&result.pos) && !self.chunks.contains_key(&result.pos) {
+                continue;
+            }
+
+            match self.chunks.entry(result.pos) {
+                std::collections::hash_map::Entry::Occupied(mut e) => {
+                    if !e.get().edited {
+                        e.get_mut().blocks = result.blocks;
+                        e.get_mut().state = ChunkState::PendingMesh;
+                    }
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(Chunk {
+                        pos: result.pos,
+                        blocks: result.blocks,
+                        state: ChunkState::PendingMesh,
+                        edited: false,
+                        meshed_once: false,
+                    });
+                }
+            }
+
+            self.enqueue_mesh(result.pos);
+            processed += 1;
+        }
+
+        processed
     }
 
     /// Чанки за пределами радиуса выгружаются. `keep` — множество нужных.
