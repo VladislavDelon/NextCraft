@@ -9,6 +9,7 @@
 //!                    [--screenshot PATH] [--no-verbose]
 
 mod app;
+mod atlas;
 mod block;
 mod gpu;
 mod player;
@@ -26,6 +27,7 @@ pub struct Cli {
     pub bench_seconds: Option<f64>,
     pub screenshot: Option<PathBuf>,
     pub backend: Option<String>,
+    pub naive_meshing: bool,
 }
 
 fn parse_args() -> Result<Cli, String> {
@@ -39,6 +41,7 @@ fn parse_args() -> Result<Cli, String> {
         bench_seconds: None,
         screenshot: None,
         backend: None,
+        naive_meshing: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -70,11 +73,14 @@ fn parse_args() -> Result<Cli, String> {
             "--backend" => {
                 cli.backend = Some(args.next().ok_or("--backend needs a value")?);
             }
+            "--naive-mesh" => {
+                cli.naive_meshing = true;
+            }
             "--help" | "-h" => {
                 println!(
                     "nextcraft-engine [--data-root PATH] [--world NAME] \
                      [--render-distance N] [--seed N] [--bench SECONDS] [--screenshot PATH] \
-                     [--backend vulkan|dx12|gl|auto]"
+                     [--backend vulkan|dx12|gl|auto] [--naive-mesh]"
                 );
                 std::process::exit(0);
             }

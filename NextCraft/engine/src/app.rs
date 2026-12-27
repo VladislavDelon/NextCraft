@@ -26,8 +26,6 @@ use crate::Cli;
 /// Бюджет времени на построение мешей за кадр (мс) — защищает FPS
 /// во время массовой загрузки.
 const MESH_BUDGET_MS: f64 = 3.0;
-/// Макс. новых чанков, запрашиваемых у worker'а за кадр.
-const STREAM_PER_FRAME: usize = 8;
 /// Интервал автосохранения (сек).
 const AUTOSAVE_SECS: f64 = 10.0;
 /// Дистанция raycast для ломания/установки блоков.
@@ -117,7 +115,7 @@ impl App {
                 self.draw_calls,
                 self.meshes.len(),
                 total,
-                self.world.worker.queued,
+                self.world.worker_pool.stats().queue_size,
                 self.world.mesh_queue.len(),
                 self.world.in_flight.len(),
                 self.player.pos,
@@ -181,28 +179,11 @@ impl App {
             self.player.pos.x.floor() as i32,
             self.player.pos.z.floor() as i32,
         );
-        let needed = self.world.update_streaming(pchunk, self.render_distance());
+        self.world.update_streaming(pchunk, self.render_distance());
 
-        // Submit jobs to worker pool with priority based on distance
-        let submitted = self.world.submit_to_worker_pool(pchunk, self.render_distance());
-
-        // Also poll the legacy single worker for backward compatibility
-        #[allow(deprecated)]
-        {
-            if self.world.worker.queued < 2048 {
-                for pos in needed.into_iter().take(STREAM_PER_FRAME) {
-                    if !self.world.in_flight.contains(&pos) {
-                        self.world.in_flight.insert(pos);
-                        self.world.worker.request(pos);
-                    }
-                }
-            }
-        }
-
-        // Poll both worker systems for results
+        // Submit chunk jobs to the worker pool with distance-based priority.
+        self.world.submit_to_worker_pool(pchunk, self.render_distance());
         self.world.poll_worker_pool();
-        #[allow(deprecated)]
-        self.world.poll_worker();
 
         // Выгрузка: wanted + кольцо 2 чанка запаса (граням нужно время
         // на перемешивание до исчезновения соседа).
@@ -237,8 +218,11 @@ impl App {
             let mesh_data = {
                 let w = &self.world;
                 let c = w.chunks.get(&pos).expect("chunk checked above");
-                // Use naive meshing for now (greedy is experimental)
-                mesh::build_mesh(pos.x, pos.z, &c.blocks, w)
+                if self.cli.naive_meshing {
+                    mesh::build_mesh(pos.x, pos.z, &c.blocks, w)
+                } else {
+                    greedy::build_mesh_greedy(pos.x, pos.z, &c.blocks, w)
+                }
             };
             if mesh_data.is_empty() {
                 // Пустой чанк не получает GPU-буферов — только состояние.

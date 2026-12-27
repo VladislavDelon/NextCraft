@@ -8,8 +8,6 @@ pub mod save;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc;
-use std::thread;
 
 use crate::block;
 
@@ -54,76 +52,6 @@ pub struct Chunk {
     pub meshed_once: bool,
 }
 
-/// Задание для worker-потока: загрузить с диска или сгенерировать.
-/// Deprecated: use worker::ChunkJob instead.
-#[deprecated(note = "Use worker::ChunkJob")]
-pub enum Job {
-    LoadOrGenerate(ChunkPos),
-}
-
-/// Результат worker-потока.
-/// Deprecated: use worker::ChunkResult instead.
-#[deprecated(note = "Use worker::ChunkResult")]
-pub struct JobResult {
-    pub pos: ChunkPos,
-    pub blocks: Box<[u8]>,
-    /// true — сгенерировано, false — прочитано с диска.
-    pub generated: bool,
-    /// Время обработки в worker'е, наносекунды.
-    pub elapsed_ns: u128,
-}
-
-/// Single-threaded worker (legacy, kept for compatibility).
-/// Deprecated: use worker::WorkerPool instead.
-#[deprecated(note = "Use worker::WorkerPool")]
-pub struct Worker {
-    tx: mpsc::Sender<Job>,
-    pub rx: mpsc::Receiver<JobResult>,
-    /// Очередь ожидающих чанков (для статистики/ограничения).
-    pub queued: usize,
-}
-
-#[allow(deprecated)]
-impl Worker {
-    pub fn spawn(world_dir: PathBuf, seed: u64) -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<Job>();
-        let (res_tx, res_rx) = mpsc::channel::<JobResult>();
-        thread::Builder::new()
-            .name("nextcraft-chunk-worker".into())
-            .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    let Job::LoadOrGenerate(pos) = job;
-                    let start = std::time::Instant::now();
-                    // Сначала диск, потом генерация.
-                    let (blocks, generated) = match save::load_chunk(&world_dir, pos.x, pos.z) {
-                        Some(data) => (data.into_boxed_slice(), false),
-                        None => {
-                            let mut blocks = vec![0u8; CHUNK_BLOCKS];
-                            gen::generate_chunk(pos.x, pos.z, seed, &mut blocks);
-                            (blocks.into_boxed_slice(), true)
-                        }
-                    };
-                    let elapsed_ns = start.elapsed().as_nanos();
-                    if res_tx
-                        .send(JobResult { pos, blocks, generated, elapsed_ns })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .expect("failed to spawn chunk worker");
-        Self { tx: job_tx, rx: res_rx, queued: 0 }
-    }
-
-    pub fn request(&mut self, pos: ChunkPos) {
-        self.queued += 1;
-        // Канал неограничен — backpressure регулируется тем, что мы
-        // шлём только недостающие чанки в радиусе.
-        let _ = self.tx.send(Job::LoadOrGenerate(pos));
-    }
-}
-
 pub struct World {
     /// Корень мира (worlds/<name>/) — там world.json и player.json.
     pub root: PathBuf,
@@ -139,10 +67,8 @@ pub struct World {
     dirty_save: HashSet<ChunkPos>,
     /// Актуальное множество нужных чанков (обновляется каждый кадр).
     pub wanted: HashSet<ChunkPos>,
-    #[allow(deprecated)]
-    pub worker: Worker,
-    /// New worker pool (optional, for multithreaded generation).
-    pub worker_pool: Option<crate::worker::WorkerPool>,
+    /// Многопоточный пул генерации чанков.
+    pub worker_pool: crate::worker::WorkerPool,
     /// Счётчики для телеметрии.
     pub stats_generated: u64,
     pub stats_loaded_disk: u64,
@@ -184,12 +110,11 @@ impl World {
 
         // Initialize worker pool for multithreaded chunk generation
         let worker_pool = crate::worker::WorkerPool::new(
-            worker_dir.clone(),
+            worker_dir,
             seed,
             crate::worker::WorkerPoolConfig::default(),
         );
 
-        #[allow(deprecated)]
         Ok(Self {
             root: dir.clone(),
             dir: chunks_dir,
@@ -200,8 +125,7 @@ impl World {
             in_flight: HashSet::new(),
             dirty_save: HashSet::new(),
             wanted: HashSet::new(),
-            worker: Worker::spawn(worker_dir, seed),
-            worker_pool: Some(worker_pool),
+            worker_pool,
             stats_generated: 0,
             stats_loaded_disk: 0,
             stats_unloaded: 0,
@@ -280,47 +204,6 @@ impl World {
         }
     }
 
-    /// Принимает результаты worker'а. Чанки вне актуального `wanted`
-    /// (игрок ушёл, пока шла генерация) отбрасываются.
-    pub fn poll_worker(&mut self) -> Vec<ChunkPos> {
-        let mut arrived = Vec::new();
-        while let Ok(res) = self.worker.rx.try_recv() {
-            self.in_flight.remove(&res.pos);
-            self.worker.queued = self.worker.queued.saturating_sub(1);
-            self.stats_gen_ns_total += res.elapsed_ns;
-            if res.generated {
-                self.stats_generated += 1;
-            } else {
-                self.stats_loaded_disk += 1;
-            }
-            if !self.wanted.contains(&res.pos) && !self.chunks.contains_key(&res.pos) {
-                continue; // устаревший результат
-            }
-            match self.chunks.entry(res.pos) {
-                std::collections::hash_map::Entry::Occupied(mut e) => {
-                    // Чанк уже в мире (например, соседний remesh) —
-                    // не перезаписываем пользовательские правки.
-                    if !e.get().edited {
-                        e.get_mut().blocks = res.blocks;
-                        e.get_mut().state = ChunkState::PendingMesh;
-                    }
-                }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(Chunk {
-                        pos: res.pos,
-                        blocks: res.blocks,
-                        state: ChunkState::PendingMesh,
-                        edited: false,
-                        meshed_once: false,
-                    });
-                }
-            }
-            self.enqueue_mesh(res.pos);
-            arrived.push(res.pos);
-        }
-        arrived
-    }
-
     /// Отмечает чанк как отрисованный на GPU. Возвращает true при первой
     /// готовности — тогда app должен поставить соседей в очередь на ремеш
     /// (грань между чанками кулилась как «воздух» до загрузки соседа).
@@ -386,8 +269,9 @@ impl World {
     }
 
     /// Submit chunk jobs to the worker pool with priority based on distance.
+    /// `center`/`_radius` mirror `update_streaming`; jobs cover `wanted`.
     /// Returns the number of jobs successfully submitted.
-    pub fn submit_to_worker_pool(&mut self, center: ChunkPos, radius: i32) -> usize {
+    pub fn submit_to_worker_pool(&mut self, center: ChunkPos, _radius: i32) -> usize {
         let mut submitted = 0;
         let mut jobs = Vec::new();
 
@@ -418,13 +302,11 @@ impl World {
         }
 
         // Submit jobs to worker pool
-        if let Some(ref mut pool) = self.worker_pool {
-            for job in jobs {
-                let pos = job.pos;
-                if pool.submit(job) {
-                    self.in_flight.insert(pos);
-                    submitted += 1;
-                }
+        for job in jobs {
+            let pos = job.pos;
+            if self.worker_pool.submit(job) {
+                self.in_flight.insert(pos);
+                submitted += 1;
             }
         }
 
@@ -438,11 +320,9 @@ impl World {
         let mut results = Vec::new();
 
         // Collect all available results first to avoid borrow issues
-        if let Some(ref mut pool) = self.worker_pool {
-            while let Ok(result) = pool.result_rx.try_recv() {
-                pool.complete(result.pos);
-                results.push(result);
-            }
+        while let Ok(result) = self.worker_pool.result_rx.try_recv() {
+            self.worker_pool.complete(result.pos);
+            results.push(result);
         }
 
         // Process results

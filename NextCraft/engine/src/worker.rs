@@ -77,6 +77,10 @@ struct PoolState {
     world_dir: PathBuf,
     /// World seed for generation.
     seed: u64,
+    /// Maximum jobs allowed in the pending queue.
+    max_queue_size: usize,
+    /// Whether workers try disk load before generating.
+    try_load_from_disk: bool,
 }
 
 /// A worker thread handle.
@@ -117,6 +121,8 @@ impl WorkerPool {
             in_flight: AtomicUsize::new(0),
             world_dir: world_dir.clone(),
             seed,
+            max_queue_size: config.max_queue_size,
+            try_load_from_disk: config.try_load_from_disk,
         });
 
         let in_flight = Arc::new(Mutex::new(HashMap::new()));
@@ -128,7 +134,7 @@ impl WorkerPool {
             let in_flight = Arc::clone(&in_flight);
             let world_dir = world_dir.clone();
             let seed = seed;
-            let try_load = config.try_load_from_disk;
+            let try_load = state.try_load_from_disk;
 
             let handle = thread::Builder::new()
                 .name(format!("chunk-worker-{id}"))
@@ -167,7 +173,7 @@ impl WorkerPool {
         // Check queue size
         {
             let pending = self.state.pending.lock().unwrap();
-            if pending.len() >= self.state.max_queue_size() {
+            if pending.len() >= self.state.max_queue_size {
                 self.in_flight.lock().unwrap().remove(&job.pos);
                 return false;
             }
@@ -301,6 +307,8 @@ fn process_job(
     seed: u64,
     try_load: bool,
 ) -> (Box<[u8]>, bool) {
+    // Per-job flag wins; fall back to pool-level default.
+    let try_load = try_load && job.try_load;
     // Try loading from disk first if enabled
     if try_load {
         if let Some(data) = save::load_chunk(world_dir, job.pos.x, job.pos.z) {
@@ -312,15 +320,6 @@ fn process_job(
     let mut blocks = vec![0u8; CHUNK_BLOCKS];
     gen::generate_chunk(job.pos.x, job.pos.z, seed, &mut blocks);
     (blocks.into_boxed_slice(), true)
-}
-
-// Helper method for PoolState
-impl PoolState {
-    fn max_queue_size(&self) -> usize {
-        // This would normally be stored in config, but for simplicity
-        // we use a reasonable default. In production, pass it in config.
-        4096
-    }
 }
 
 #[cfg(test)]

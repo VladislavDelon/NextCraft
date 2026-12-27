@@ -12,6 +12,11 @@ pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 4],
+    /// UV в мировых координатах вдоль плоскости грани — повторяется
+    /// на каждый блок (см. atlas::face_uv).
+    pub uv: [f32; 2],
+    /// Слой текстурного атласа (atlas::layer_for).
+    pub tile: f32,
 }
 
 #[derive(Default)]
@@ -82,17 +87,21 @@ pub fn build_mesh(
                     if block::is_solid(nid) {
                         continue;
                     }
-                    let color = block::face_color(id, normal[1]);
                     let base = mesh.vertices.len() as u32;
                     for v in face_verts.iter() {
+                        let pos = [
+                            wx as f32 + v[0],
+                            y as f32 + v[1],
+                            wz as f32 + v[2],
+                        ];
                         mesh.vertices.push(Vertex {
-                            pos: [
-                                wx as f32 + v[0],
-                                y as f32 + v[1],
-                                wz as f32 + v[2],
-                            ],
+                            pos,
                             normal: *normal,
-                            color: [color[0], color[1], color[2], 1.0],
+                            // Белый цвет: альбедо берётся из атласа,
+                            // vertex color остаётся для освещения/тинта.
+                            color: [1.0, 1.0, 1.0, 1.0],
+                            uv: crate::atlas::face_uv(pos, *normal),
+                            tile: crate::atlas::layer_for(id, normal[1]) as f32,
                         });
                     }
                     mesh.indices.extend_from_slice(&[

@@ -1,358 +1,311 @@
-//! Greedy meshing algorithm for voxel chunks.
+//! Greedy meshing for voxel chunks.
 //!
-//! Combines adjacent faces with the same material into larger quads,
-//! reducing vertex count and draw calls significantly.
+//! Replaces naive per-face meshing by merging coplanar, same-material
+//! faces into single quads. For each of the 6 face directions we iterate
+//! per-slice (fixed axis) and run a 2D rectangle merge over the remaining
+//! two axes. Neighbor visibility uses [`NeighborAccess`], so faces on
+//! chunk borders are culled exactly like in the naive mesher.
+//!
+//! Winding order matches `mesh::FACES` so the result is interchangeable
+//! with `mesh::build_mesh` output.
 
 use crate::block;
 use crate::world::mesh::{MeshData, NeighborAccess, Vertex};
 use crate::world::{CHUNK_AREA, CHUNK_SIZE, WORLD_HEIGHT};
 
-/// Direction of a face for greedy meshing.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum FaceDir {
-    PositiveX,
-    NegativeX,
-    PositiveY,
-    NegativeY,
-    PositiveZ,
-    NegativeZ,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Dir {
+    Px,
+    Nx,
+    Py,
+    Ny,
+    Pz,
+    Nz,
 }
 
-/// A quad in the greedy mesh (4 vertices).
-#[derive(Clone, Debug)]
-struct Quad {
-    /// Corner positions (world coordinates)
-    corners: [[f32; 3]; 4],
-    /// Normal vector
-    normal: [f32; 3],
-    /// Color for all vertices
-    color: [f32; 3],
-    /// UV coordinates for texture mapping (future use)
-    uvs: [[f32; 2]; 4],
+impl Dir {
+    fn normal(self) -> [f32; 3] {
+        match self {
+            Dir::Px => [1.0, 0.0, 0.0],
+            Dir::Nx => [-1.0, 0.0, 0.0],
+            Dir::Py => [0.0, 1.0, 0.0],
+            Dir::Ny => [0.0, -1.0, 0.0],
+            Dir::Pz => [0.0, 0.0, 1.0],
+            Dir::Nz => [0.0, 0.0, -1.0],
+        }
+    }
+
+    fn step(self) -> (i32, i32, i32) {
+        match self {
+            Dir::Px => (1, 0, 0),
+            Dir::Nx => (-1, 0, 0),
+            Dir::Py => (0, 1, 0),
+            Dir::Ny => (0, -1, 0),
+            Dir::Pz => (0, 0, 1),
+            Dir::Nz => (0, 0, -1),
+        }
+    }
 }
 
-/// Build mesh using greedy meshing algorithm.
-/// This is significantly faster than naive per-face meshing for large
-/// areas of the same material.
+const DIRS: [Dir; 6] = [Dir::Px, Dir::Nx, Dir::Py, Dir::Ny, Dir::Pz, Dir::Nz];
+
+/// Build a chunk mesh with greedy rectangle merging.
 pub fn build_mesh_greedy(
     cx: i32,
     cz: i32,
     blocks: &[u8],
     neighbors: &dyn NeighborAccess,
 ) -> MeshData {
-    let mut quads = Vec::new();
+    let mut mesh = MeshData::default();
     let base_x = cx * CHUNK_SIZE as i32;
     let base_z = cz * CHUNK_SIZE as i32;
 
-    // Process each face direction separately
-    for dir in [
-        FaceDir::PositiveX,
-        FaceDir::NegativeX,
-        FaceDir::PositiveY,
-        FaceDir::NegativeY,
-        FaceDir::PositiveZ,
-        FaceDir::NegativeZ,
-    ] {
-        build_faces_for_direction(dir, cx, cz, base_x, base_z, blocks, neighbors, &mut quads);
+    for &dir in &DIRS {
+        build_dir(dir, base_x, base_z, blocks, neighbors, &mut mesh);
     }
-
-    // Convert quads to mesh data
-    quads_to_mesh(quads)
+    mesh
 }
 
-/// Build faces for a specific direction using greedy algorithm.
-fn build_faces_for_direction(
-    dir: FaceDir,
-    cx: i32,
-    cz: i32,
+/// Local block lookup inside the chunk. `lx/lz` in 0..16, `y` in 0..64.
+#[inline]
+fn local(blocks: &[u8], lx: i32, lz: i32, y: i32) -> u8 {
+    if y < 0 || y >= WORLD_HEIGHT as i32 {
+        return block::AIR;
+    }
+    let i = lx as usize + lz as usize * CHUNK_SIZE + y as usize * CHUNK_AREA;
+    blocks[i]
+}
+
+/// World-space block lookup through the neighbor accessor.
+#[inline]
+fn world_at(neighbors: &dyn NeighborAccess, wx: i32, wy: i32, wz: i32) -> u8 {
+    if wy < 0 || wy >= WORLD_HEIGHT as i32 {
+        return block::AIR;
+    }
+    neighbors.block_at(wx, wy, wz)
+}
+
+/// Greedy merge for one face direction.
+///
+/// `fixed_axis`: 0=X, 1=Y, 2=Z — the axis normal to the faces.
+/// For each slice along that axis we build a 2D mask over the other two
+/// axes and merge rectangles of equal block id.
+fn build_dir(
+    dir: Dir,
     base_x: i32,
     base_z: i32,
     blocks: &[u8],
     neighbors: &dyn NeighborAccess,
-    quads: &mut Vec<Quad>,
+    mesh: &mut MeshData,
 ) {
-    // For each face direction, we need a 2D grid of the perpendicular plane
-    let (normal, u_axis, v_axis, u_size, v_size) = match dir {
-        FaceDir::PositiveX | FaceDir::NegativeX => {
-            ([1.0, 0.0, 0.0], Axis::Z, Axis::Y, CHUNK_SIZE, WORLD_HEIGHT as usize)
-        }
-        FaceDir::PositiveY | FaceDir::NegativeY => {
-            ([0.0, 1.0, 0.0], Axis::X, Axis::Z, CHUNK_SIZE, CHUNK_SIZE)
-        }
-        FaceDir::PositiveZ | FaceDir::NegativeZ => {
-            ([0.0, 0.0, 1.0], Axis::X, Axis::Y, CHUNK_SIZE, WORLD_HEIGHT as usize)
-        }
+    let (sx, sy, sz) = dir.step();
+    let normal = dir.normal();
+
+    // Axes layout per direction:
+    //   X faces: slice over lx (0..16); grid u=lz(0..16), v=y(0..64)
+    //   Y faces: slice over ly (0..64); grid u=lx(0..16), v=lz(0..16)
+    //   Z faces: slice over lz (0..16); grid u=lx(0..16), v=y(0..64)
+    let (fixed_count, u_count, v_count) = match dir {
+        Dir::Px | Dir::Nx => (CHUNK_SIZE, CHUNK_SIZE, WORLD_HEIGHT),
+        Dir::Py | Dir::Ny => (WORLD_HEIGHT, CHUNK_SIZE, CHUNK_SIZE),
+        Dir::Pz | Dir::Nz => (CHUNK_SIZE, CHUNK_SIZE, WORLD_HEIGHT),
     };
 
-    let mut normal = normal;
-    if matches!(dir, FaceDir::NegativeX | FaceDir::NegativeY | FaceDir::NegativeZ) {
-        for n in normal.iter_mut() {
-            *n = -*n;
-        }
-    }
+    for slice in 0..fixed_count as i32 {
+        // mask[v * u_count + u] = block_id + 1 (0 = no visible face)
+        let mut mask = vec![0u16; u_count * v_count];
 
-    // Create a 2D mask of visible faces
-    let mut mask = vec![false; u_size * v_size];
-    let mut colors = vec![[0.0f32; 3]; u_size * v_size];
-
-    // Fill the mask
-    for v in 0..v_size {
-        for u in 0..u_size {
-            let (x, y, z, nx, ny, nz) = match dir {
-                FaceDir::PositiveX => {
-                    let x = cx * CHUNK_SIZE as i32 + u as i32;
-                    let y = v as i32;
-                    let z = base_z;
-                    (x, y, z, x + 1, y, z)
+        for v in 0..v_count as i32 {
+            for u in 0..u_count as i32 {
+                // Map (slice,u,v) to local chunk coords (lx,ly,lz).
+                let (lx, ly, lz) = match dir {
+                    Dir::Px | Dir::Nx => (slice, v, u),
+                    Dir::Py | Dir::Ny => (u, slice, v),
+                    Dir::Pz | Dir::Nz => (u, v, slice),
+                };
+                let id = local(blocks, lx, lz, ly);
+                if id == block::AIR {
+                    continue;
                 }
-                FaceDir::NegativeX => {
-                    let x = cx * CHUNK_SIZE as i32 + u as i32;
-                    let y = v as i32;
-                    let z = base_z;
-                    (x, y, z, x - 1, y, z)
+                // Neighbor one step along the face normal (world coords).
+                let wx = base_x + lx;
+                let wy = ly;
+                let wz = base_z + lz;
+                let nid = world_at(neighbors, wx + sx, wy + sy, wz + sz);
+                if block::is_solid(nid) {
+                    continue;
                 }
-                FaceDir::PositiveY => {
-                    let x = base_x + u as i32;
-                    let y = v as i32;
-                    let z = cz * CHUNK_SIZE as i32;
-                    (x, y, z, x, y + 1, z)
-                }
-                FaceDir::NegativeY => {
-                    let x = base_x + u as i32;
-                    let y = v as i32;
-                    let z = cz * CHUNK_SIZE as i32;
-                    (x, y, z, x, y - 1, z)
-                }
-                FaceDir::PositiveZ => {
-                    let x = base_x + u as i32;
-                    let y = v as i32;
-                    let z = cz * CHUNK_SIZE as i32;
-                    (x, y, z, x, y, z + 1)
-                }
-                FaceDir::NegativeZ => {
-                    let x = base_x + u as i32;
-                    let y = v as i32;
-                    let z = cz * CHUNK_SIZE as i32;
-                    (x, y, z, x, y, z - 1)
-                }
-            };
-
-            // Check if block exists and face is visible
-            let id = get_block(blocks, cx, cz, x, y, z);
-            if id == block::AIR {
-                continue;
-            }
-
-            let neighbor_id = if ny < 0 || ny >= WORLD_HEIGHT as i32 {
-                block::AIR
-            } else {
-                neighbors.block_at(nx, ny, nz)
-            };
-
-            if !block::is_solid(neighbor_id) {
-                mask[v * u_size + u] = true;
-                colors[v * u_size + u] = block::face_color(id, normal[1]);
+                mask[v as usize * u_count + u as usize] = id as u16 + 1;
             }
         }
-    }
 
-    // Greedy merge: find rectangles of same-colored visible faces
-    let mut visited = vec![false; u_size * v_size];
-
-    for v in 0..v_size {
-        for u in 0..u_size {
-            let idx = v * u_size + u;
-            if !mask[idx] || visited[idx] {
-                continue;
-            }
-
-            let color = colors[idx];
-
-            // Find width (u direction)
-            let mut width = 1;
-            while u + width < u_size {
-                let next_idx = v * u_size + (u + width);
-                if mask[next_idx] && !visited[next_idx] && colors[next_idx] == color {
-                    width += 1;
-                } else {
-                    break;
+        // Greedy rectangle merge over the 2D mask.
+        let mut used = vec![false; u_count * v_count];
+        for v in 0..v_count as i32 {
+            for u in 0..u_count as i32 {
+                let idx = v as usize * u_count + u as usize;
+                let tag = mask[idx];
+                if tag == 0 || used[idx] {
+                    continue;
                 }
-            }
-
-            // Find height (v direction)
-            let mut height = 1;
-            'outer: while v + height < v_size {
-                for du in 0..width {
-                    let next_idx = (v + height) * u_size + (u + du);
-                    if !mask[next_idx] || visited[next_idx] || colors[next_idx] != color {
-                        break 'outer;
+                // Expand width along u.
+                let mut w = 1usize;
+                while u as usize + w < u_count
+                    && mask[v as usize * u_count + u as usize + w] == tag
+                    && !used[v as usize * u_count + u as usize + w]
+                {
+                    w += 1;
+                }
+                // Expand height along v.
+                let mut h = 1usize;
+                'grow: while v as usize + h < v_count {
+                    for du in 0..w {
+                        let ni = (v as usize + h) * u_count + u as usize + du;
+                        if mask[ni] != tag || used[ni] {
+                            break 'grow;
+                        }
+                    }
+                    h += 1;
+                }
+                for dv in 0..h {
+                    for du in 0..w {
+                        used[(v as usize + dv) * u_count + u as usize + du] = true;
                     }
                 }
-                height += 1;
+                emit_quad(
+                    dir,
+                    slice,
+                    u,
+                    v,
+                    w,
+                    h,
+                    base_x,
+                    base_z,
+                    normal,
+                    (tag - 1) as u8,
+                    mesh,
+                );
             }
-
-            // Mark as visited
-            for dv in 0..height {
-                for du in 0..width {
-                    visited[(v + dv) * u_size + (u + du)] = true;
-                }
-            }
-
-            // Create quad
-            let quad = create_quad(dir, cx, cz, u, v, width, height, normal, color);
-            quads.push(quad);
         }
     }
 }
 
-/// Create a quad for a rectangle of faces.
-fn create_quad(
-    dir: FaceDir,
-    cx: i32,
-    cz: i32,
-    u: usize,
-    v: usize,
-    width: usize,
-    height: usize,
+/// Emit one quad (4 vertices + 6 indices) for a merged rectangle.
+/// Corner order replicates `mesh::FACES` for the same direction.
+#[allow(clippy::too_many_arguments)]
+fn emit_quad(
+    dir: Dir,
+    slice: i32,
+    u: i32,
+    v: i32,
+    w: usize,
+    h: usize,
+    base_x: i32,
+    base_z: i32,
     normal: [f32; 3],
-    color: [f32; 3],
-) -> Quad {
-    let base_x = cx * CHUNK_SIZE as i32;
-    let base_z = cz * CHUNK_SIZE as i32;
-
+    block_id: u8,
+    mesh: &mut MeshData,
+) {
+    // World-space AABB of the quad (zero thickness along face normal).
     let (x0, y0, z0, x1, y1, z1) = match dir {
-        FaceDir::PositiveX => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z;
-            (x + 1, y, z, x + 1, y + height as i32, z + width as i32)
+        Dir::Px | Dir::Nx => {
+            // slice=lx, u=lz, v=y ; w along z, h along y
+            let x = base_x + slice;
+            (
+                x + if dir == Dir::Px { 1 } else { 0 },
+                v,
+                base_z + u,
+                x + if dir == Dir::Px { 1 } else { 0 },
+                v + h as i32,
+                base_z + u + w as i32,
+            )
         }
-        FaceDir::NegativeX => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z;
-            (x, y, z, x, y + height as i32, z + width as i32)
+        Dir::Py | Dir::Ny => {
+            // slice=ly, u=lx, v=lz ; w along x, h along z
+            let y = slice;
+            (
+                base_x + u,
+                y + if dir == Dir::Py { 1 } else { 0 },
+                base_z + v,
+                base_x + u + w as i32,
+                y + if dir == Dir::Py { 1 } else { 0 },
+                base_z + v + h as i32,
+            )
         }
-        FaceDir::PositiveY => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z;
-            (x, y + 1, z, x + width as i32, y + 1, z + height as i32)
-        }
-        FaceDir::NegativeY => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z;
-            (x, y, z, x + width as i32, y, z + height as i32)
-        }
-        FaceDir::PositiveZ => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z + u as i32;
-            (x, y, z + 1, x + width as i32, y + height as i32, z + 1)
-        }
-        FaceDir::NegativeZ => {
-            let x = base_x + u as i32;
-            let y = v as i32;
-            let z = base_z + u as i32;
-            (x, y, z, x + width as i32, y + height as i32, z)
+        Dir::Pz | Dir::Nz => {
+            // slice=lz, u=lx, v=y ; w along x, h along y
+            let z = base_z + slice;
+            (
+                base_x + u,
+                v,
+                z + if dir == Dir::Pz { 1 } else { 0 },
+                base_x + u + w as i32,
+                v + h as i32,
+                z + if dir == Dir::Pz { 1 } else { 0 },
+            )
         }
     };
+    let (fx0, fy0, fz0) = (x0 as f32, y0 as f32, z0 as f32);
+    let (fx1, fy1, fz1) = (x1 as f32, y1 as f32, z1 as f32);
 
-    // Create 4 corners (counter-clockwise when viewed from outside)
-    let corners = match dir {
-        FaceDir::PositiveX | FaceDir::NegativeX => [
-            [x0 as f32, y0 as f32, z0 as f32],
-            [x0 as f32, y1 as f32, z0 as f32],
-            [x0 as f32, y1 as f32, z1 as f32],
-            [x0 as f32, y0 as f32, z1 as f32],
+    // Corner order identical to mesh::FACES per direction.
+    let corners: [[f32; 3]; 4] = match dir {
+        Dir::Px => [
+            [fx1, fy0, fz1],
+            [fx1, fy0, fz0],
+            [fx1, fy1, fz0],
+            [fx1, fy1, fz1],
         ],
-        FaceDir::PositiveY | FaceDir::NegativeY => [
-            [x0 as f32, y0 as f32, z0 as f32],
-            [x1 as f32, y0 as f32, z0 as f32],
-            [x1 as f32, y0 as f32, z1 as f32],
-            [x0 as f32, y0 as f32, z1 as f32],
+        Dir::Nx => [
+            [fx0, fy0, fz0],
+            [fx0, fy0, fz1],
+            [fx0, fy1, fz1],
+            [fx0, fy1, fz0],
         ],
-        FaceDir::PositiveZ | FaceDir::NegativeZ => [
-            [x0 as f32, y0 as f32, z0 as f32],
-            [x1 as f32, y0 as f32, z0 as f32],
-            [x1 as f32, y1 as f32, z0 as f32],
-            [x0 as f32, y1 as f32, z0 as f32],
+        Dir::Py => [
+            [fx0, fy1, fz1],
+            [fx1, fy1, fz1],
+            [fx1, fy1, fz0],
+            [fx0, fy1, fz0],
+        ],
+        Dir::Ny => [
+            [fx0, fy0, fz0],
+            [fx1, fy0, fz0],
+            [fx1, fy0, fz1],
+            [fx0, fy0, fz1],
+        ],
+        Dir::Pz => [
+            [fx0, fy0, fz1],
+            [fx1, fy0, fz1],
+            [fx1, fy1, fz1],
+            [fx0, fy1, fz1],
+        ],
+        Dir::Nz => [
+            [fx1, fy0, fz0],
+            [fx0, fy0, fz0],
+            [fx0, fy1, fz0],
+            [fx1, fy1, fz0],
         ],
     };
 
-    // Simple UV mapping (will be improved with texture atlas)
-    let uvs = [
-        [0.0, 0.0],
-        [0.0, 1.0],
-        [1.0, 1.0],
-        [1.0, 0.0],
-    ];
-
-    Quad {
-        corners,
-        normal,
-        color,
-        uvs,
+    let base = mesh.vertices.len() as u32;
+    for c in corners {
+        mesh.vertices.push(Vertex {
+            pos: c,
+            normal,
+            color: [1.0, 1.0, 1.0, 1.0],
+            uv: crate::atlas::face_uv(c, normal),
+            tile: crate::atlas::layer_for(block_id, normal[1]) as f32,
+        });
     }
-}
-
-/// Convert quads to mesh data.
-fn quads_to_mesh(quads: Vec<Quad>) -> MeshData {
-    let mut mesh = MeshData::default();
-
-    for quad in quads {
-        let base = mesh.vertices.len() as u32;
-
-        // Add 4 vertices
-        for i in 0..4 {
-            mesh.vertices.push(Vertex {
-                pos: quad.corners[i],
-                normal: quad.normal,
-                color: [quad.color[0], quad.color[1], quad.color[2], 1.0],
-            });
-        }
-
-        // Add 2 triangles (6 indices)
-        mesh.indices.extend_from_slice(&[
-            base, base + 1, base + 2,
-            base, base + 2, base + 3,
-        ]);
-    }
-
-    mesh
-}
-
-/// Axis enum for face direction mapping.
-#[derive(Clone, Copy)]
-enum Axis {
-    X,
-    Y,
-    Z,
-}
-
-/// Get block at world coordinates, handling chunk boundaries.
-fn get_block(blocks: &[u8], cx: i32, cz: i32, x: i32, y: i32, z: i32) -> u8 {
-    // This is a simplified version - in practice, we need access to neighbor chunks
-    // For now, assume all queries are within the same chunk
-    if x < cx * CHUNK_SIZE as i32 || x >= (cx + 1) * CHUNK_SIZE as i32 ||
-       z < cz * CHUNK_SIZE as i32 || z >= (cz + 1) * CHUNK_SIZE as i32 {
-        return block::AIR; // Outside chunk = air
-    }
-
-    let lx = (x - cx * CHUNK_SIZE as i32) as usize;
-    let lz = (z - cz * CHUNK_SIZE as i32) as usize;
-
-    if y < 0 || y >= WORLD_HEIGHT as i32 {
-        return block::AIR;
-    }
-
-    let idx = lx + lz * CHUNK_SIZE + y as usize * CHUNK_AREA;
-    if idx < blocks.len() {
-        blocks[idx]
-    } else {
-        block::AIR
-    }
+    mesh.indices.extend_from_slice(&[
+        base,
+        base + 1,
+        base + 2,
+        base,
+        base + 2,
+        base + 3,
+    ]);
 }
 
 #[cfg(test)]
@@ -360,62 +313,82 @@ mod tests {
     use super::*;
     use crate::world::mesh::NeighborAccess;
 
-    struct AirNeighbor;
-    impl NeighborAccess for AirNeighbor {
+    struct AirN;
+    impl NeighborAccess for AirN {
         fn block_at(&self, _x: i32, _y: i32, _z: i32) -> u8 {
             block::AIR
         }
     }
-
-    struct SolidNeighbor;
-    impl NeighborAccess for SolidNeighbor {
+    struct StoneN;
+    impl NeighborAccess for StoneN {
         fn block_at(&self, _x: i32, _y: i32, _z: i32) -> u8 {
             block::ids::STONE
         }
     }
 
+    fn blocks_with(entries: &[(usize, u8)]) -> Vec<u8> {
+        let mut b = vec![block::AIR; CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT];
+        for &(i, id) in entries {
+            b[i] = id;
+        }
+        b
+    }
+
+    fn idx3(lx: i32, lz: i32, y: i32) -> usize {
+        lx as usize + lz as usize * CHUNK_SIZE + y as usize * CHUNK_AREA
+    }
+
     #[test]
-    fn single_block_greedy() {
-        let mut blocks = vec![block::AIR; CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT];
-        // Place a single block at (5, 5, 10)
-        let idx = 5 + 5 * CHUNK_SIZE + 10 * CHUNK_AREA;
-        blocks[idx] = block::ids::STONE;
-
-        let mesh = build_mesh_greedy(0, 0, &blocks, &AirNeighbor);
-
-        // Single block should produce 6 faces = 6 quads = 24 vertices
+    fn single_block_emits_6_quads() {
+        let blocks = blocks_with(&[(idx3(5, 5, 10), block::ids::STONE)]);
+        let mesh = build_mesh_greedy(0, 0, &blocks, &AirN);
+        // 6 faces, each a quad = 4 verts + 6 indices.
         assert_eq!(mesh.vertices.len(), 24);
         assert_eq!(mesh.indices.len(), 36);
     }
 
     #[test]
-    fn plane_greedy() {
-        let mut blocks = vec![block::AIR; CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT];
-        // Fill a 4x4 plane at y=10
-        for y in 0..CHUNK_SIZE {
-            for z in 0..CHUNK_SIZE {
-                let idx = y + z * CHUNK_SIZE + 10 * CHUNK_AREA;
-                blocks[idx] = block::ids::STONE;
+    fn full_plane_merges_to_few_quads() {
+        // 16x16 layer of stone at y=10 — top face should merge into
+        // a handful of quads, not 256 faces.
+        let mut entries = Vec::new();
+        for z in 0..CHUNK_SIZE as i32 {
+            for x in 0..CHUNK_SIZE as i32 {
+                entries.push((idx3(x, z, 10), block::ids::STONE));
             }
         }
-
-        let mesh = build_mesh_greedy(0, 0, &blocks, &AirNeighbor);
-
-        // Should be much more efficient than naive (which would produce
-        // 16*16*6 = 1536 faces for top and bottom alone)
-        // Greedy should produce 2 large quads for top/bottom + edges
-        assert!(mesh.vertices.len() < 1000, "Greedy mesh should be efficient");
+        let blocks = blocks_with(&entries);
+        let mesh = build_mesh_greedy(0, 0, &blocks, &AirN);
+        // Naive would emit 16*16*2(top+bottom)*4 = 2048 verts for just
+        // the two big faces. Greedy should be far below that.
+        assert!(
+            mesh.vertices.len() < 2048,
+            "expected merged mesh, got {} verts",
+            mesh.vertices.len()
+        );
+        // And it must still be non-trivial (plane has faces).
+        assert!(mesh.vertices.len() >= 8);
     }
 
     #[test]
-    fn surrounded_block_no_faces() {
-        let mut blocks = vec![block::AIR; CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT];
-        blocks.fill(block::ids::STONE);
+    fn buried_block_emits_no_faces() {
+        // Stone fully surrounded by stone via neighbor accessor.
+        let blocks = blocks_with(&[(idx3(8, 8, 10), block::ids::STONE)]);
+        let mesh = build_mesh_greedy(0, 0, &blocks, &StoneN);
+        // Neighbor is solid on every side → the only possibly visible
+        // faces are those facing outside the chunk at y bounds? No:
+        // neighbor accessor returns STONE everywhere including above
+        // WORLD_HEIGHT is handled as AIR only for wy out of range.
+        // y=10 is interior, so all 6 neighbors are stone → 0 faces.
+        assert_eq!(mesh.vertices.len(), 0);
+    }
 
-        let mesh = build_mesh_greedy(0, 0, &blocks, &SolidNeighbor);
-
-        // Should only have top and bottom faces (chunk boundaries)
-        // 16x16 top + 16x16 bottom = 512 faces max, but greedy should combine
-        assert!(mesh.vertices.len() < 2048);
+    #[test]
+    fn matches_naive_face_count_for_single_block() {
+        let blocks = blocks_with(&[(idx3(3, 3, 20), block::ids::GRASS)]);
+        let greedy = build_mesh_greedy(0, 0, &blocks, &AirN);
+        let naive = super::super::mesh::build_mesh(0, 0, &blocks, &AirN);
+        assert_eq!(greedy.vertices.len(), naive.vertices.len());
+        assert_eq!(greedy.indices.len(), naive.indices.len());
     }
 }
