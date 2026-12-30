@@ -1516,3 +1516,132 @@ button:focus-visible,
   background: var(--accent);
   transition: width 0.3s;
 }
+
+/* ============================== Winter theme ============================== */
+
+.winter-snow,
+.winter-lights,
+.winter-ground {
+  position: fixed;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.winter-snow {
+  top: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 60;
+}
+
+.winter-ground {
+  bottom: 0;
+  height: 72px;
+  z-index: 40;
+  background: url('/art/snow-ground.svg') left bottom / auto 72px repeat-x;
+  image-rendering: pixelated;
+  opacity: 0.96;
+}
+
+.winter-lights {
+  top: 0;
+  height: 18px;
+  z-index: 55;
+}
+
+.winter-lights::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: #1b2433;
+}
+
+.winter-lights span {
+  position: absolute;
+  inset: 3px 0 0;
+  background-repeat: repeat-x;
+  background-size: 64px 14px;
+}
+
+.winter-lights span:first-child {
+  background-image:
+    radial-gradient(circle at 8px 7px, #ff5d73 0 4px, transparent 5px),
+    radial-gradient(circle at 40px 7px, #4cc9f0 0 4px, transparent 5px);
+  animation: lights-a 2.4s ease-in-out infinite alternate;
+}
+
+.winter-lights span:last-child {
+  background-image:
+    radial-gradient(circle at 24px 7px, #ffd166 0 4px, transparent 5px),
+    radial-gradient(circle at 56px 7px, #7bf1a8 0 4px, transparent 5px);
+  animation: lights-a 2.4s ease-in-out -1.2s infinite alternate;
+}
+
+@keyframes lights-a {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+:root[data-winter='on'] .main {
+  padding-top: 22px;
+  padding-bottom: 54px;
+}
+
+:root[data-winter='on'] :is(.section-card, .world-card, .quick-card, .stat-card, .instance-card, .hero) {
+  position: relative;
+}
+
+:root[data-winter='on'] :is(.section-card, .world-card, .quick-card, .stat-card)::before,
+:root[data-winter='on'] :is(.instance-card, .hero)::after {
+  content: '';
+  display: block;
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: -1px;
+  height: 9px;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    linear-gradient(#ffffff, #ffffff) 0 0 / 100% 4px no-repeat,
+    linear-gradient(#dcebfa, #dcebfa) 0 4px / 100% 3px no-repeat,
+    repeating-linear-gradient(90deg, #dcebfa 0 14px, transparent 14px 38px) 10px 7px / 100% 2px no-repeat;
+  border-radius: 0 0 2px 2px;
+}
+
+:root[data-winter='on'][data-theme='light'] :is(.section-card, .world-card, .quick-card, .stat-card)::before,
+:root[data-winter='on'][data-theme='light'] :is(.instance-card, .hero)::after {
+  filter: drop-shadow(0 1px 0 rgba(120, 150, 190, 0.55));
+}
+
+:root[data-winter='on'] .sidebar {
+  border-right-color: rgba(190, 220, 255, 0.35);
+}
+
+.server-card {
+  transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.server-card:hover {
+  transform: scale(1.045);
+  border-color: rgb(var(--accent-rgb) / 0.55);
+  box-shadow: 0 16px 38px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(var(--accent-rgb) / 0.25);
+  position: relative;
+  z-index: 5;
+}
+
+:root[data-motion='off'] .server-card:hover {
+  transform: none;
+}
+
+.range {
+  width: 180px;
+  accent-color: var(--accent);
+}
+
+.text-viewer {
+  max-height: 60vh;
+  user-select: text;
+}

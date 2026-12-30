@@ -830,6 +830,106 @@ pub fn create_instance_from_modpack(
 
 /// Opens the newest crash report for the instance, if one exists.
 #[tauri::command(async)]
+pub fn read_game_log(
+    instance_id: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    launches.read_game_log(&instance_id)
+}
+
+#[tauri::command(async)]
+pub fn read_crash_report(
+    instance_id: String,
+    name: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<String, String> {
+    launches.read_crash_report(&instance_id, &name)
+}
+
+#[derive(serde::Serialize)]
+pub struct MusicTrack {
+    file: String,
+    name: String,
+}
+
+const MUSIC_EXTS: [&str; 6] = ["mp3", "ogg", "wav", "m4a", "flac", "opus"];
+
+fn music_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(root) = crate::paths::data_root() {
+        dirs.push(root.join("music"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("music"));
+        }
+    }
+    dirs
+}
+
+fn music_ext_ok(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| MUSIC_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// Background-music files from `data/music` (and `music` next to the exe).
+#[tauri::command(async)]
+pub fn music_list() -> Vec<MusicTrack> {
+    let mut tracks: Vec<MusicTrack> = Vec::new();
+    for dir in music_dirs() {
+        let _ = std::fs::create_dir_all(&dir);
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !music_ext_ok(&path) {
+                continue;
+            }
+            let file = entry.file_name().to_string_lossy().to_string();
+            if tracks.iter().any(|t| t.file == file) {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| file.clone());
+            tracks.push(MusicTrack { file, name });
+        }
+    }
+    tracks.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    tracks
+}
+
+/// Raw bytes of one music file (the frontend plays it from a Blob).
+#[tauri::command(async)]
+pub fn music_read(file: String) -> Result<tauri::ipc::Response, String> {
+    if file.contains(['/', '\\']) || file.contains("..") {
+        return Err("недопустимое имя файла".to_string());
+    }
+    for dir in music_dirs() {
+        let path = dir.join(&file);
+        if path.is_file() && music_ext_ok(&path) {
+            let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if len > 80 * 1024 * 1024 {
+                return Err("файл больше 80 МБ".to_string());
+            }
+            return std::fs::read(&path)
+                .map(tauri::ipc::Response::new)
+                .map_err(|e| format!("не удалось прочитать файл: {e}"));
+        }
+    }
+    Err("файл не найден".to_string())
+}
+
+#[tauri::command(async)]
+pub fn open_music_folder() -> Result<(), String> {
+    let dir = crate::paths::data_root()?.join("music");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_path_in_explorer(&dir)
+}
+
+#[tauri::command(async)]
 pub fn open_crash_report(
     instance_id: String,
     launches: State<'_, LaunchManager>,

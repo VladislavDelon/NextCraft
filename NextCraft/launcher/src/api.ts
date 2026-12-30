@@ -705,3 +705,28 @@ export function openUrl(url: string): Promise<void> {
 export function clickSound(): Promise<string | null> {
   return invoke<string | null>('click_sound');
 }
+
+export function readGameLog(instanceId: string): Promise<string> {
+  return invoke<string>('read_game_log', { instanceId });
+}
+
+export function readCrashReport(instanceId: string, name: string): Promise<string> {
+  return invoke<string>('read_crash_report', { instanceId, name });
+}
+
+export interface MusicTrack {
+  file: string;
+  name: string;
+}
+
+export function musicList(): Promise<MusicTrack[]> {
+  return invoke<MusicTrack[]>('music_list');
+}
+
+export function musicRead(file: string): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>('music_read', { file });
+}
+
+export function openMusicFolder(): Promise<void> {
+  return invoke<void>('open_music_folder');
+}

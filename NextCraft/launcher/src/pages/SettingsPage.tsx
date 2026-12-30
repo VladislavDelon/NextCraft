@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import SectionCard from '../components/SectionCard';
-import { ACCENTS, BACKGROUNDS, loadUiPrefs, saveUiPrefs, type UiPrefs } from '../uiPrefs';
+import { ACCENTS, BACKGROUNDS, backgroundArt, loadUiPrefs, saveUiPrefs, type UiPrefs } from '../uiPrefs';
 import { loadImage, readDataUrl } from '../skin';
 import HealthCenter from '../components/HealthCenter';
 import { checkForUpdatesManually } from '../components/UpdateBanner';
@@ -9,9 +9,13 @@ import LaunchSettings from '../components/LaunchSettings';
 import PerformancePage from './PerformancePage';
 import JavaPage from './JavaPage';
 import LogsPanel from '../components/LogsPanel';
+import TextViewer from '../components/TextViewer';
+import Modal from '../components/Modal';
+import { currentTrack, nextTrack, onMusicChange, previousTrack, refreshTracks } from '../music';
 import { toastError, toastOk } from '../components/Toast';
 import {
   checkWorld,
+  deleteMod,
   ensureDataDir,
   gameDiagnostics,
   installStatusForInstance,
@@ -22,6 +26,9 @@ import {
   migrateLegacyData,
   openCrashReport,
   openGameLog,
+  openMusicFolder,
+  readCrashReport,
+  readGameLog,
   openInstanceFolder,
   runSystemDiagnostics,
   saveDiagnosticsReport,
@@ -124,6 +131,9 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
   const [install, setInstall] = useState<InstallState | null>(null);
   const [mods, setMods] = useState<InstalledMod[] | null>(null);
   const [logTail, setLogTail] = useState(false);
+  const [viewer, setViewer] = useState<{ title: string; text: string } | null>(null);
+  const [dupOpen, setDupOpen] = useState(false);
+  const [dupConfirm, setDupConfirm] = useState<string | null>(null);
   const [worldReport, setWorldReport] = useState<DiagnosticsReport | null>(null);
   const [worldRunning, setWorldRunning] = useState(false);
   const [systemReport, setSystemReport] = useState<DiagnosticsReport | null>(null);
@@ -155,16 +165,39 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
   // Duplicate mod detection
   const modDuplicates = useMemo(() => {
     if (!mods) return [];
-    const seen = new Map<string, string[]>();
+    const seen = new Map<string, InstalledMod[]>();
     for (const m of mods) {
-      const keys = [m.modId, m.title].filter(Boolean) as string[];
-      for (const k of keys) {
-        const norm = k.toLowerCase();
-        seen.set(norm, [...(seen.get(norm) ?? []), m.fileName]);
-      }
+      const key = (m.modId || m.title || m.fileName).toLowerCase();
+      seen.set(key, [...(seen.get(key) ?? []), m]);
     }
-    return [...seen.entries()].filter(([, files]) => files.length > 1);
+    return [...seen.entries()].filter(([, group]) => group.length > 1);
   }, [mods]);
+
+  const showLog = () => {
+    if (!selected) return;
+    readGameLog(selected.id)
+      .then((text) => setViewer({ title: `Лог игры — ${selected.name}`, text }))
+      .catch((e) => toastError(String(e)));
+  };
+
+  const showCrash = (name: string) => {
+    if (!selected) return;
+    readCrashReport(selected.id, name)
+      .then((text) => setViewer({ title: `Crash-отчёт: ${name}`, text }))
+      .catch((e) => toastError(String(e)));
+  };
+
+  const removeDuplicate = async (fileName: string) => {
+    if (!selected) return;
+    try {
+      await deleteMod(selected.id, fileName, fileName);
+      toastOk(`Удалён: ${fileName}`);
+      setDupConfirm(null);
+      refreshInstance();
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
 
   // Dependency check
   const modDeps = useMemo(() => {
@@ -322,6 +355,8 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
           <AppearanceSettings />
 
           <AnimationSettings />
+
+          <MusicSettings />
         </>
       )}
 
@@ -572,9 +607,16 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
                               <div className="stat-card__value">
                                 {mods === null ? '—' : mods.length}
                                 {modDuplicates.length > 0 && (
-                                  <span className="badge badge--warn" style={{ marginLeft: 8 }}>
-                                    {modDuplicates.length} дублей
-                                  </span>
+                                  <>
+                                    <span className="badge badge--warn" style={{ marginLeft: 8 }}>
+                                      {modDuplicates.length} дублей
+                                    </span>
+                                    <div style={{ marginTop: 6 }}>
+                                      <button type="button" className="button button--ghost button--sm" onClick={() => setDupOpen(true)}>
+                                        Показать дубли
+                                      </button>
+                                    </div>
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -582,9 +624,13 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
                               <div className="stat-card__label">Crash-отчёты</div>
                               <div className="stat-card__value">
                                 {diag ? diag.crash_reports.length : '—'}
-                                {diag?.latest_crash_report && (
-                                  <div className="mono muted" style={{ fontSize: '0.8125rem', marginTop: 4 }}>
-                                    {diag.latest_crash_report}
+                                {diag && diag.crash_reports.length > 0 && (
+                                  <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                                    {diag.crash_reports.slice(0, 5).map((name) => (
+                                      <button key={name} type="button" className="button button--ghost button--sm mono" onClick={() => showCrash(name)}>
+                                        {name}
+                                      </button>
+                                    ))}
                                   </div>
                                 )}
                               </div>
@@ -634,20 +680,54 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
                             </div>
                           )}
 
-                          {modDuplicates.length > 0 && (
-                            <div className="notice notice--warn" style={{ marginTop: 12 }}>
-                              <strong>Возможные дубликаты модов:</strong>
-                              {modDuplicates.map(([key, files]) => (
-                                <div key={key} className="mono" style={{ fontSize: '0.875rem' }}>
-                                  {key}: {files.join(', ')}
+                          {dupOpen && selected && (
+                            <Modal title={`Дубли модов — ${selected.name}`} onClose={() => { setDupOpen(false); setDupConfirm(null); }}>
+                              {modDuplicates.length === 0 ? (
+                                <p className="muted">Дублей не осталось.</p>
+                              ) : (
+                                <div className="settings-list">
+                                  <p className="muted">
+                                    Моды с одинаковым mod id лежат в папке <span className="mono">mods</span> этой сборки по нескольку
+                                    раз. Обычно оставляют одну, свежую версию, а остальные удаляют.
+                                  </p>
+                                  {modDuplicates.map(([key, group]) => (
+                                    <div key={key} className="panel" style={{ padding: 10 }}>
+                                      <strong>{group[0].title || key}</strong>
+                                      <span className="muted"> · {key}</span>
+                                      {group.map((m) => (
+                                        <div key={m.fileName} className="settings-row">
+                                          <span>
+                                            <span className="mono">mods/{m.fileName}</span>
+                                            <span className="muted">
+                                              {' '}
+                                              · версия {m.version || '?'} · {(m.size / 1024 / 1024).toFixed(1)} МБ
+                                              {!m.enabled && ' · отключён'}
+                                            </span>
+                                          </span>
+                                          {dupConfirm === m.fileName ? (
+                                            <span style={{ display: 'flex', gap: 6 }}>
+                                              <button type="button" className="button button--danger button--sm" onClick={() => removeDuplicate(m.fileName)}>
+                                                Точно удалить
+                                              </button>
+                                              <button type="button" className="button button--ghost button--sm" onClick={() => setDupConfirm(null)}>
+                                                Отмена
+                                              </button>
+                                            </span>
+                                          ) : (
+                                            <button type="button" className="button button--danger button--sm" onClick={() => setDupConfirm(m.fileName)}>
+                                              Удалить
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  ))}
                                 </div>
-                              ))}
-                              <div className="muted" style={{ marginTop: 6 }}>
-                                Дубликаты определяются по метаданным jar (mod id / название).
-                                Конфликты внутри игры видны только в логе.
-                              </div>
-                            </div>
+                              )}
+                            </Modal>
                           )}
+
+                          {viewer && <TextViewer title={viewer.title} text={viewer.text} onClose={() => setViewer(null)} />}
 
                           {install && (
                             <div className="install-progress" style={{ marginTop: 12 }}>
@@ -674,6 +754,9 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
                               onClick={() => openGameLog(selected.id).catch((e) => toastError(String(e)))}
                             >
                               Открыть лог
+                            </button>
+                            <button type="button" className="button button--ghost button--sm" onClick={showLog}>
+                              Смотреть лог здесь
                             </button>
                             <button
                               type="button"
@@ -820,6 +903,16 @@ function AnimationSettings() {
           </select>
         </label>
         <label className="settings-row">
+          <span>Анимированные фоны главной</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={prefs.animatedBg}
+            disabled={!enabled}
+            onChange={(e) => update({ animatedBg: e.target.checked })}
+          />
+        </label>
+        <label className="settings-row">
           <span>Звук нажатия кнопок</span>
           <input type="checkbox" className="switch" checked={prefs.sound} onChange={(e) => update({ sound: e.target.checked })} />
         </label>
@@ -835,6 +928,94 @@ function AnimationSettings() {
             />
           </label>
         ))}
+      </div>
+    </SectionCard>
+  );
+}
+
+function MusicSettings() {
+  const [prefs, setPrefs] = useState<UiPrefs>(loadUiPrefs);
+  const [tracks, setTracks] = useState<{ file: string; name: string }[] | null>(null);
+  const [playing, setPlaying] = useState(currentTrack());
+  const update = (patch: Partial<UiPrefs>) => {
+    const next = { ...loadUiPrefs(), ...patch };
+    setPrefs(next);
+    saveUiPrefs(next);
+  };
+  const reload = () => {
+    refreshTracks().then(setTracks);
+  };
+
+  useEffect(() => {
+    reload();
+    return onMusicChange(() => setPlaying(currentTrack()));
+  }, []);
+
+  const playingName = tracks?.find((t) => t.file === playing)?.name;
+
+  return (
+    <SectionCard
+      title="Фоновая музыка"
+      description="Музыка играет, пока открыт лаунчер. Файлы кладите в папку музыки: MP3, OGG, WAV, M4A, FLAC."
+    >
+      <div className="settings-list">
+        <label className="settings-row">
+          <span>Включить музыку</span>
+          <input type="checkbox" className="switch" checked={prefs.music} onChange={(e) => update({ music: e.target.checked })} />
+        </label>
+        <label className="settings-row">
+          <span>Громкость: {prefs.musicVolume}%</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            className="range"
+            value={prefs.musicVolume}
+            onChange={(e) => update({ musicVolume: Number(e.target.value) })}
+          />
+        </label>
+        <label className="settings-row">
+          <span>Порядок</span>
+          <select className="select select--sm" value={prefs.musicMode} onChange={(e) => update({ musicMode: e.target.value as UiPrefs['musicMode'] })}>
+            <option value="sequence">Все треки по очереди</option>
+            <option value="shuffle">Вперемешку</option>
+            <option value="repeat">Один трек на повторе</option>
+          </select>
+        </label>
+        <label className="settings-row">
+          <span>{prefs.musicMode === 'repeat' ? 'Трек на повторе' : 'Начинать с трека'}</span>
+          <select
+            className="select select--sm"
+            value={prefs.musicTrack}
+            disabled={!tracks || tracks.length === 0}
+            onChange={(e) => update({ musicTrack: e.target.value })}
+          >
+            <option value="">Первый по списку</option>
+            {(tracks ?? []).map((t) => (
+              <option key={t.file} value={t.file}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="settings-row">
+          <span>{tracks === null ? 'Ищу треки…' : tracks.length === 0 ? 'Треков нет: положите файлы в папку музыки' : `Треков: ${tracks.length}${playingName && prefs.music ? ` · играет: ${playingName}` : ''}`}</span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="button button--ghost button--sm" onClick={previousTrack} disabled={!prefs.music || !tracks?.length}>
+              ⏮
+            </button>
+            <button type="button" className="button button--ghost button--sm" onClick={nextTrack} disabled={!prefs.music || !tracks?.length}>
+              ⏭
+            </button>
+            <button type="button" className="button button--ghost button--sm" onClick={() => openMusicFolder().catch((e) => toastError(String(e)))}>
+              Папка с музыкой
+            </button>
+            <button type="button" className="button button--ghost button--sm" onClick={reload}>
+              Обновить список
+            </button>
+          </span>
+        </div>
       </div>
     </SectionCard>
   );
@@ -889,7 +1070,7 @@ function AppearanceSettings() {
         <div className="choices">
           {BACKGROUNDS.map((bg) => (
             <button key={bg.id} type="button" className={`choice ${prefs.background === bg.id ? 'choice--active' : ''}`} onClick={() => update({ background: bg.id })}>
-              <img className="choice__preview" src={`/art/bg-${bg.id}.svg`} alt="" />
+              <img className="choice__preview" src={backgroundArt(bg.id, prefs)} alt="" />
               {bg.label}
             </button>
           ))}
@@ -899,6 +1080,34 @@ function AppearanceSettings() {
             <input type="file" accept="image/*" hidden onChange={(e) => uploadBackground(e.target.files?.[0])} />
           </label>
         </div>
+        <span className="settings-label">Зимнее оформление</span>
+        <label className="settings-row">
+          <span>Зимняя тема: сугробы, снег на карточках, гирлянда</span>
+          <input type="checkbox" className="switch" checked={prefs.winter} onChange={(e) => update({ winter: e.target.checked })} />
+        </label>
+        <label className="settings-row">
+          <span>Падающий снег на всех страницах (работает и без зимней темы)</span>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={prefs.snowfall}
+            disabled={prefs.motion !== 'on'}
+            onChange={(e) => update({ snowfall: e.target.checked })}
+          />
+        </label>
+        <label className="settings-row">
+          <span>Размер снега: {['точки', 'мелкие снежинки', 'снежинки', 'крупные снежинки', 'огромные снежинки'][prefs.snowSize - 1]}</span>
+          <input
+            type="range"
+            min={1}
+            max={5}
+            step={1}
+            className="range"
+            value={prefs.snowSize}
+            disabled={!prefs.snowfall || prefs.motion !== 'on'}
+            onChange={(e) => update({ snowSize: Number(e.target.value) })}
+          />
+        </label>
         <span className="settings-label">Акцентный цвет</span>
         <div className="choices">
           {ACCENTS.map((accent) => (

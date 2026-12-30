@@ -8,6 +8,21 @@ export interface UiPrefs {
   hover: boolean;
   /** Click sound on buttons. */
   sound: boolean;
+  /** Animated home backgrounds (twinkling stars, windmill, aurora…). */
+  animatedBg: boolean;
+  /** Winter decor: snow caps, drifts and lights. */
+  winter: boolean;
+  /** Falling snow on every page (independent of `winter`). */
+  snowfall: boolean;
+  /** Snowflake size, 1 (tiny dots) .. 5 (large snowflakes). */
+  snowSize: number;
+  /** Background music from `data/music`. */
+  music: boolean;
+  /** Music volume, 0..100. */
+  musicVolume: number;
+  musicMode: 'sequence' | 'repeat' | 'shuffle';
+  /** File name of the selected track (used by `repeat` and as the first track). */
+  musicTrack: string;
   theme: 'dark' | 'light' | 'system';
   /** Hex color, `#rrggbb`. */
   accent: string;
@@ -31,6 +46,12 @@ export const BACKGROUNDS = [
 ] as const;
 
 const KEY = 'nextcraft.ui';
+export const UI_PREFS_EVENT = 'nextcraft:ui-prefs';
+
+/** Art file for a built-in background; the animated variant when enabled. */
+export function backgroundArt(id: string, prefs: Pick<UiPrefs, 'animatedBg' | 'motion'>): string {
+  return `/art/bg-${id}${prefs.animatedBg && prefs.motion === 'on' ? '-live' : ''}.svg`;
+}
 const SPEEDS: Record<UiPrefs['speed'], string> = { slow: '1.8', normal: '1', fast: '0.55' };
 const DEFAULTS: UiPrefs = {
   motion: 'on',
@@ -39,6 +60,14 @@ const DEFAULTS: UiPrefs = {
   drift: false,
   hover: true,
   sound: true,
+  animatedBg: true,
+  winter: false,
+  snowfall: false,
+  snowSize: 2,
+  music: true,
+  musicVolume: 35,
+  musicMode: 'sequence',
+  musicTrack: '',
   theme: 'dark',
   accent: ACCENTS[0].color,
   background: 'sunset',
@@ -70,6 +99,7 @@ export function applyUiPrefs(prefs: UiPrefs): void {
   root.dataset.ambient = flag(prefs.drift);
   root.dataset.hover = flag(prefs.hover);
   root.dataset.sound = flag(prefs.sound);
+  root.dataset.winter = flag(prefs.winter);
   const light = prefs.theme === 'light' || (prefs.theme === 'system' && lightQuery.matches);
   root.dataset.theme = light ? 'light' : 'dark';
 
@@ -80,12 +110,13 @@ export function applyUiPrefs(prefs: UiPrefs): void {
   set('--accent-2', `rgb(${mix(prefs.accent, light ? -0.45 : 0.3).join(' ')})`);
   set('--accent-strong', `rgb(${mix(prefs.accent, -0.2).join(' ')})`);
   const custom = prefs.background === 'custom' && prefs.customBackground;
-  set('--home-bg', `url("${custom || `/art/bg-${prefs.background === 'custom' ? 'sunset' : prefs.background}.svg`}")`);
+  set('--home-bg', `url("${custom || backgroundArt(prefs.background === 'custom' ? 'sunset' : prefs.background, prefs)}")`);
 }
 
 export function saveUiPrefs(prefs: UiPrefs): void {
   localStorage.setItem(KEY, JSON.stringify(prefs));
   applyUiPrefs(prefs);
+  window.dispatchEvent(new Event(UI_PREFS_EVENT));
 }
 
 lightQuery.addEventListener('change', () => applyUiPrefs(loadUiPrefs()));

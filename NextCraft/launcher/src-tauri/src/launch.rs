@@ -990,6 +990,28 @@ impl LaunchManager {
         })
     }
 
+    /// Tail of the launcher-captured game log as one text block.
+    pub fn read_game_log(&self, instance_id: &str) -> Result<String, String> {
+        let path = self.log_path(instance_id)?;
+        if !path.exists() {
+            return Err("лог игры ещё не создан: сначала запустите игру".to_string());
+        }
+        Ok(read_log_tail(&path, 800 * 1024, 4000).join("
+"))
+    }
+
+    /// Text of one crash report; the name must be one of the listed reports.
+    pub fn read_crash_report(&self, instance_id: &str, name: &str) -> Result<String, String> {
+        let game_dir = self.game_dir_for(instance_id)?;
+        let (_, path) = list_crash_report_paths(&game_dir)
+            .into_iter()
+            .find(|(file, _)| file == name)
+            .ok_or_else(|| "crash-отчёт не найден".to_string())?;
+        let mut bytes = fs::read(&path).map_err(|e| format!("не удалось прочитать отчёт: {e}"))?;
+        bytes.truncate(2 * 1024 * 1024);
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     /// Full path of the newest crash report, if any.
     pub fn latest_crash_report(&self, instance_id: &str) -> Result<Option<PathBuf>, String> {
         let game_dir = self.game_dir_for(instance_id)?;
