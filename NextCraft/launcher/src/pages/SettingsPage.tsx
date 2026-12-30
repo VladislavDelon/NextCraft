@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import SectionCard from '../components/SectionCard';
 import { ACCENTS, BACKGROUNDS, loadUiPrefs, saveUiPrefs, type UiPrefs } from '../uiPrefs';
 import { loadImage, readDataUrl } from '../skin';
@@ -99,6 +100,10 @@ const TABS: { id: SettingsTab; label: string }[] = [
 ];
 
 export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
+  const [appVersion, setAppVersion] = useState('');
+  useEffect(() => {
+    getVersion().then(setAppVersion).catch(() => undefined);
+  }, []);
   const [tab, setTab] = useState<SettingsTab>('general');
   const [diagSubTab, setDiagSubTab] = useState<DiagSubTab>('health');
   const [ensuring, setEnsuring] = useState(false);
@@ -306,7 +311,7 @@ export default function SettingsPage({ dataDir, onDataDirChanged }: Props) {
                 </select>
               </label>
               <div className="settings-row">
-                <span>Обновления лаунчера</span>
+                <span>Версия лаунчера: {appVersion || '…'}</span>
                 <button type="button" className="button button--ghost button--sm" onClick={checkForUpdatesManually}>
                   Проверить обновления
                 </button>
