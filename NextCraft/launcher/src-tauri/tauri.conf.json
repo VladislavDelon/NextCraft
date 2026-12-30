@@ -32,7 +32,18 @@
       "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe",
       "Start NextCraft.bat": "Start NextCraft.bat"
     },
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   },
   "plugins": {
     "updater": {
