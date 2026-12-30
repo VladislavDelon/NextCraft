@@ -486,6 +486,10 @@ export function deleteLocalUser(userId: string, confirmUsername: string): Promis
   return invoke<void>('delete_local_user', { userId, confirmUsername });
 }
 
+export function deleteAccountEverywhere(userId: string, password: string): Promise<void> {
+  return invoke<void>('delete_account_everywhere', { userId, password });
+}
+
 export function systemInfo(): Promise<SystemInfo> {
   return invoke<SystemInfo>('system_info');
 }

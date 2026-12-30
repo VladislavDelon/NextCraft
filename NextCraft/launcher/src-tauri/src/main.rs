@@ -233,6 +233,7 @@ fn main() {
             commands::open_resource_packs_folder,
             commands::change_local_password,
             commands::delete_local_user,
+            commands::delete_account_everywhere,
             commands::system_info,
             commands::recommended_memory_mb,
             commands::mod_catalog_search,

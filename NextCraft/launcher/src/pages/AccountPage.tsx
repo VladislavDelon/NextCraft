@@ -5,6 +5,7 @@ import { SkinCanvas } from '../components/SkinView';
 import { toastError, toastOk } from '../components/Toast';
 import {
   changeLocalPassword,
+  deleteAccountEverywhere,
   deleteLocalUser,
   listLocalUsers,
   logoutLocalUser,
@@ -38,6 +39,7 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
   const [newPass2, setNewPass2] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<UserInfo | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState('');
+  const [deletePass, setDeletePass] = useState('');
   const [tab, setTab] = useState('nick');
 
   const refresh = useCallback(() => {
@@ -115,6 +117,15 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
     const message = `Аккаунт «${deleteTarget.username}» удалён вместе со всеми данными`;
     if (await act(() => deleteLocalUser(deleteTarget.id, deleteConfirm), message)) {
       setDeleteTarget(null);
+    }
+  };
+
+  const removeEverywhere = async () => {
+    if (!deleteTarget) return;
+    const message = `Аккаунт «${deleteTarget.username}» полностью удалён`;
+    if (await act(() => deleteAccountEverywhere(deleteTarget.id, deletePass), message)) {
+      setDeleteTarget(null);
+      setDeletePass('');
     }
   };
 
@@ -255,6 +266,7 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
                         onClick={() => {
                           setDeleteTarget(u);
                           setDeleteConfirm('');
+                          setDeletePass('');
                         }}
                       >
                         Удалить
@@ -268,9 +280,19 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
                 <div className="panel" style={{ padding: 12 }}>
                   <p>
                     Удалить аккаунт <strong>{deleteTarget.username}</strong>? Будут удалены логин, пароль, конфигурации,
-                    моды, сборки, миры и резервные копии этого аккаунта. Действие необратимо.
+                    моды, сборки, миры и резервные копии этого аккаунта на этом компьютере. Действие необратимо.
+                    {deleteTarget.online && ' Сам аккаунт NextCraft останется, и в него можно будет войти снова.'}
                   </p>
                   {field(`Введите имя «${deleteTarget.username}»`, deleteConfirm, setDeleteConfirm)}
+                  {deleteTarget.online && (
+                    <>
+                      <p className="muted">
+                        Чтобы удалить аккаунт полностью (логин и пароль на сервере тоже), введите его пароль. Войти в него
+                        после этого будет нельзя.
+                      </p>
+                      {field('Пароль аккаунта', deletePass, setDeletePass, 'password')}
+                    </>
+                  )}
                   <div className="form__footer">
                     <button type="button" className="button button--ghost button--sm" onClick={() => setDeleteTarget(null)}>
                       Отмена
@@ -281,8 +303,18 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
                       disabled={busy || deleteConfirm.trim() !== deleteTarget.username}
                       onClick={removeAccount}
                     >
-                      Удалить навсегда
+                      {deleteTarget.online ? 'Удалить с этого компьютера' : 'Удалить навсегда'}
                     </button>
+                    {deleteTarget.online && (
+                      <button
+                        type="button"
+                        className="button button--danger button--sm"
+                        disabled={busy || deleteConfirm.trim() !== deleteTarget.username || !deletePass}
+                        onClick={removeEverywhere}
+                      >
+                        Удалить полностью
+                      </button>
+                    )}
                   </div>
                 </div>
               )}

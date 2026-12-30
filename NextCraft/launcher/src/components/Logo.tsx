@@ -1,4 +1,4 @@
-import logoUrl from '../assets/logo.svg';
+import logoUrl from '../assets/logo.png';
 
 export default function Logo({ compact = false }: { compact?: boolean }) {
   return (

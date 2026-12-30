@@ -1499,6 +1499,13 @@ pub fn delete_local_user(user_id: String, confirm_username: String) -> Result<()
 }
 
 #[tauri::command(async)]
+pub fn delete_account_everywhere(user_id: String, password: String) -> Result<(), String> {
+    crate::users::delete_account_everywhere(&user_id, &password)?;
+    info!("delete_account_everywhere -> {}", user_id);
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn system_info() -> crate::system::SystemInfo {
     crate::system::detect()
 }

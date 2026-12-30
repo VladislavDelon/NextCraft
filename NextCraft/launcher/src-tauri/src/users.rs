@@ -522,6 +522,24 @@ pub fn change_password(
     save_user(&root, &record)
 }
 
+/// Deletes an account everywhere: on the account service (password
+/// required) and, if that succeeds, from this computer too.
+pub fn delete_account_everywhere(user_id: &str, password: &str) -> Result<(), String> {
+    let root = paths::data_root()?;
+    let record = load_user(&root, user_id)?;
+    if !record.online {
+        return Err("этот аккаунт существует только на этом компьютере".to_string());
+    }
+    if current_user()?.map(|u| u.id == user_id).unwrap_or(false) {
+        return Err("нельзя удалить текущего пользователя — сначала переключитесь".to_string());
+    }
+    crate::remote::delete_account(&record.username, password).map_err(|e| match e {
+        crate::remote::RemoteError::Rejected(message) => message,
+        crate::remote::RemoteError::Offline => "для полного удаления нужен интернет".to_string(),
+    })?;
+    delete_user(user_id, &record.username)
+}
+
 /// Deletes a local account. The guest account cannot be deleted. The user's
 /// whole data directory is removed — the UI requires typing the username to
 /// confirm, since this is irreversible. Microsoft auth tokens are also cleared
@@ -804,6 +822,12 @@ mod tests {
         assert!(login_account(&name, "password-one").is_err());
         assert!(login_account(&name, "password-two").is_ok());
         assert!(rename_user(&there.id, "password-two", "Другое").is_err());
+
+        login_guest().unwrap();
+        assert!(delete_account_everywhere(&there.id, "nope-nope").is_err());
+        delete_account_everywhere(&there.id, "password-two").unwrap();
+        assert!(find_local(&paths::data_root().unwrap(), &name).unwrap().is_none());
+        assert!(login_account(&name, "password-two").is_err());
     }
 
     #[test]

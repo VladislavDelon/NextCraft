@@ -45,6 +45,10 @@ pub fn login(login: &str, password: &str) -> Result<String, RemoteError> {
     })
 }
 
+pub fn delete_account(login: &str, password: &str) -> Result<(), RemoteError> {
+    post("/api/delete-account", json!({ "login": login, "password": password })).map(|_| ())
+}
+
 pub fn change_password(login: &str, password: &str, new_password: &str) -> Result<(), RemoteError> {
     post(
         "/api/change-password",
