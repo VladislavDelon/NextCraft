@@ -5,46 +5,20 @@ import { toastError, toastOk } from './Toast';
 
 type State = 'hidden' | 'found' | 'downloading' | 'done';
 
-/** Update check on startup plus a manual one from Settings (a
- * `nextcraft:check-updates` event). Downloads in the background and installs
- * silently; the new version applies on restart. */
+/** Checks on startup, when the network comes back and every 30 minutes, plus
+ * a manual check from Settings (a `nextcraft:check-updates` event). A found
+ * update is downloaded and installed automatically; it applies on restart. */
 export default function UpdateBanner() {
   const [state, setState] = useState<State>('hidden');
   const [version, setVersion] = useState('');
   const [percent, setPercent] = useState(0);
   const update = useRef<Update | null>(null);
 
-  const run = useCallback(async (manual: boolean) => {
-    try {
-      const found = await check();
-      if (!found) {
-        if (manual) toastOk('У вас последняя версия лаунчера');
-        return;
-      }
-      update.current = found;
-      setVersion(found.version);
-      setState('found');
-    } catch {
-      if (manual) toastError('Не удалось проверить обновления: нет связи с сервером.');
-    }
-  }, []);
+  const busy = useRef(false);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => void run(false), 5000);
-    const manual = () => void run(true);
-    window.addEventListener('nextcraft:check-updates', manual);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('nextcraft:check-updates', manual);
-    };
-  }, [run]);
-
-  if (state === 'hidden') return null;
-
-  const download = async () => {
-    const pending = update.current;
-    if (!pending) return;
+  const install = useCallback(async (pending: Update) => {
     setState('downloading');
+    setPercent(0);
     let total = 0;
     let loaded = 0;
     try {
@@ -61,17 +35,53 @@ export default function UpdateBanner() {
       toastError(`Не удалось скачать обновление: ${String(err)}`);
       setState('found');
     }
-  };
+  }, []);
+
+  const run = useCallback(async (manual: boolean) => {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      const found = await check();
+      if (!found) {
+        if (manual) toastOk('У вас последняя версия лаунчера');
+        return;
+      }
+      update.current = found;
+      setVersion(found.version);
+      await install(found);
+    } catch {
+      if (manual) toastError('Не удалось проверить обновления: нет связи с сервером.');
+    } finally {
+      busy.current = false;
+    }
+  }, [install]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void run(false), 5000);
+    const manual = () => void run(true);
+    const auto = () => void run(false);
+    const interval = window.setInterval(auto, 30 * 60 * 1000);
+    window.addEventListener('nextcraft:check-updates', manual);
+    window.addEventListener('online', auto);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(interval);
+      window.removeEventListener('nextcraft:check-updates', manual);
+      window.removeEventListener('online', auto);
+    };
+  }, [run]);
+
+  if (state === 'hidden') return null;
 
   return (
     <div className="update-banner">
       {state === 'found' && (
         <>
           <span>
-            Доступна версия <strong>{version}</strong>
+            Не удалось установить версию <strong>{version}</strong>
           </span>
-          <button type="button" className="button button--primary button--sm" onClick={download}>
-            Обновить
+          <button type="button" className="button button--primary button--sm" onClick={() => update.current && void install(update.current)}>
+            Повторить
           </button>
           <button type="button" className="button button--ghost button--sm" onClick={() => setState('hidden')}>
             Позже
@@ -80,7 +90,7 @@ export default function UpdateBanner() {
       )}
       {state === 'downloading' && (
         <>
-          <span>Скачиваем обновление… {percent}%</span>
+          <span>Скачиваем обновление {version}… {percent}%</span>
           <span className="update-banner__bar">
             <span style={{ width: `${percent}%` }} />
           </span>
