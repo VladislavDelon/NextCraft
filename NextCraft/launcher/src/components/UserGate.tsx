@@ -85,7 +85,7 @@ export default function UserGate({ onAuthenticated }: Props) {
         </div>
         <p className="muted gate__subtitle">
           {isFirst
-            ? 'Первый запуск — создайте учётную запись NextCraft. Пароли хранятся только в виде хешей.'
+            ? 'Первый запуск: создайте аккаунт NextCraft.'
             : 'Войдите в свою учётную запись или продолжите как гость.'}
         </p>
 
@@ -178,8 +178,8 @@ export default function UserGate({ onAuthenticated }: Props) {
         {effectiveMode !== 'guest' && (
           <p className="muted gate__subtitle">
             {effectiveMode === 'create'
-              ? 'Аккаунт создаётся на сервере NextCraft. Без интернета он будет создан только на этом компьютере.'
-              : 'Без интернета вход работает по паролю, сохранённому на этом компьютере.'}
+              ? 'Аккаунт создаётся на сервере. Без интернета: только на этом компьютере.'
+              : 'Без интернета вход идёт по паролю, сохранённому на этом компьютере.'}
           </p>
         )}
 
