@@ -1,9 +1,13 @@
 export type View =
   | 'home'
-  | 'games'
+  | 'servers'
+  | 'shaders'
   | 'mods'
   | 'worlds'
   | 'settings'
+  | 'engine'
+  | 'account'
+  | 'resourcepacks'
   | 'new'
   | 'manage';
 
@@ -42,6 +46,8 @@ export interface Instance {
   engine_settings: EngineSettings | null;
   created_at: string;
   updated_at: string;
+  /** Active instance used for automatic mod installation and version filtering */
+  active?: boolean;
 }
 
 export interface CreateInstanceInput {
@@ -299,6 +305,17 @@ export interface ModrinthProject {
 // Modpacks
 // ---------------------------------------------------------------------------
 
+export type ModpackCategory =
+  | 'vanilla'
+  | 'fantasy'
+  | 'industrial'
+  | 'hardcore'
+  | 'adventure'
+  | 'technology'
+  | 'magic'
+  | 'exploration'
+  | 'other';
+
 export interface ModpackDownload {
   url: string;
   hashes: { sha1?: string; sha512?: string; sha256?: string } | null;
@@ -325,6 +342,7 @@ export interface Modpack {
   files: ModpackFile[];
   createdAt: string;
   updatedAt: string;
+  category?: ModpackCategory;
 }
 
 export interface ModpackSummary {
@@ -336,6 +354,16 @@ export interface ModpackSummary {
   loaderVersion: string | null;
   fileCount: number;
   updatedAt: string;
+  category?: ModpackCategory;
+}
+
+export interface CreateModpackInput {
+  name: string;
+  description?: string;
+  minecraftVersion: string;
+  loaderType: LoaderType;
+  loaderVersion?: string | null;
+  category?: ModpackCategory;
 }
 
 // ---------------------------------------------------------------------------
@@ -421,6 +449,16 @@ export interface WorldInfo {
   last_saved_at: string | null;
   play_time_seconds: number | null;
   has_icon: boolean;
+}
+
+export interface CreateWorldInput {
+  instanceId: string;
+  name: string;
+  seed?: string | null;
+  gameMode: string; // "survival", "creative", "adventure", "spectator"
+  difficulty: string; // "peaceful", "easy", "normal", "hard"
+  enableCheats: boolean;
+  generateStructures: boolean;
 }
 
 export interface WorldBackup {

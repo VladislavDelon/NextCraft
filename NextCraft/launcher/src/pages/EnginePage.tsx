@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import EmptyState from '../components/EmptyState';
+import SectionCard from '../components/SectionCard';
 import Modal from '../components/Modal';
 import {
   createEngineWorld,
@@ -50,6 +51,13 @@ function formatCreated(raw?: string): string {
     year: 'numeric',
   });
 }
+
+const FEATURES = [
+  ['Воксельный мир', 'Мир из блоков, который подгружается чанками по мере движения.'],
+  ['Rust и wgpu', 'Движок написан с нуля на Rust и рисует графику через wgpu.'],
+  ['Быстрая генерация', 'Чанки создаются в несколько потоков, соседние грани объединяются.'],
+  ['Свои сохранения', 'Миры хранятся в собственном формате, отдельно от миров Minecraft.'],
+];
 
 const RENDER_DISTANCES = [4, 6, 8, 10, 12, 16];
 const BACKENDS = [
@@ -206,7 +214,7 @@ export default function EnginePage() {
 
   return (
     <div className="page">
-      <header className="page-header">
+      <header className="page-header page-header--engine">
         <div>
           <h1>NextCraft Engine</h1>
           <p className="muted">
@@ -214,6 +222,7 @@ export default function EnginePage() {
           </p>
         </div>
         <div className="page-header__actions">
+          <span className="badge badge--warn">В разработке</span>
           <button
             type="button"
             className="button button--primary"
@@ -223,6 +232,23 @@ export default function EnginePage() {
           </button>
         </div>
       </header>
+
+      <SectionCard title="Что это и для чего">
+        <p className="muted">
+          NextCraft Engine — это отдельная воксельная игра, а не Minecraft. Он нужен, чтобы проверять свои идеи по
+          производительности и графике без ограничений Java-версии. Работает без учётной записи Microsoft и без
+          интернета.
+        </p>
+      </SectionCard>
+
+      <div className="card-grid engine-features">
+        {FEATURES.map(([title, text]) => (
+          <article key={title} className="instance-card">
+            <h3>{title}</h3>
+            <p className="muted">{text}</p>
+          </article>
+        ))}
+      </div>
 
       {exeMissing && (
         <div className="notice notice--error">

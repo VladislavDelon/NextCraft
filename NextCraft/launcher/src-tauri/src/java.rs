@@ -73,7 +73,7 @@ fn parse_probe(output: &str) -> Option<(String, u32)> {
 }
 
 fn probe_command(program: &Path) -> Result<(String, u32), String> {
-    let output = Command::new(program)
+    let output = crate::procutil::no_window(&mut Command::new(program))
         .args(["-XshowSettings:properties", "-version"])
         .output()
         .map_err(|error| format!("failed to run {}: {error}", program.display()))?;

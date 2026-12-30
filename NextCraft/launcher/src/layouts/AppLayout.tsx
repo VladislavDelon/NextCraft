@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
 import Logo from '../components/Logo';
 import {
-  IconCube,
+  IconEngine,
+  IconImage,
+  IconPuzzle,
+  IconServer,
+  IconSun,
   IconGear,
   IconGlobe,
   IconHome,
-  IconSpark,
-  IconUser,
 } from '../components/Icons';
+import SkinHead from '../components/SkinView';
 import { ToastHost } from '../components/Toast';
 import type { AppInfo, View } from '../types';
 
@@ -18,6 +21,7 @@ interface Props {
   backendError?: string;
   accountLabel?: string;
   accountIsGuest?: boolean;
+  accountId: string;
   children: ReactNode;
 }
 
@@ -29,10 +33,13 @@ interface NavEntry {
 
 const NAV: NavEntry[] = [
   { id: 'home', label: 'Главная', icon: IconHome },
-  { id: 'games', label: 'Игры', icon: IconCube },
-  { id: 'mods', label: 'Моды и сборки', icon: IconSpark },
+  { id: 'servers', label: 'Серверы', icon: IconServer },
+  { id: 'mods', label: 'Моды и сборки', icon: IconPuzzle },
   { id: 'worlds', label: 'Мои миры', icon: IconGlobe },
+  { id: 'resourcepacks', label: 'Ресурспаки', icon: IconImage },
+  { id: 'shaders', label: 'Шейдеры', icon: IconSun },
   { id: 'settings', label: 'Настройки', icon: IconGear },
+  { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
 ];
 
 export default function AppLayout({
@@ -42,6 +49,7 @@ export default function AppLayout({
   backendError,
   accountLabel,
   accountIsGuest,
+  accountId,
   children,
 }: Props) {
   return (
@@ -63,30 +71,22 @@ export default function AppLayout({
             </button>
           ))}
         </nav>
-        <div className="sidebar__footer">
-          {appInfo ? (
-            <div className="sidebar__meta">
-              <span style={{ fontWeight: 700, letterSpacing: '0.08em', fontSize: '0.78rem' }}>
-                NEXTCRAFT
-              </span>
-              <span className="muted">v{appInfo.appVersion}</span>
-              {accountLabel && (
-                <button
-                  type="button"
-                  className={`sidebar__user ${accountIsGuest ? 'sidebar__user--guest' : ''}`}
-                  onClick={() => onNavigate('settings')}
-                  title="Учётная запись (в настройках)"
-                >
-                  <IconUser size={14} />
-                  {accountLabel}
-                  {accountIsGuest ? ' (гость)' : ''}
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="sidebar__meta muted">Загрузка…</div>
-          )}
-        </div>
+        <button
+          type="button"
+          className={`sidebar__footer account-chip ${active === 'account' ? 'account-chip--active' : ''}`}
+          onClick={() => onNavigate('account')}
+          title={`Аккаунт${appInfo ? ` · NextCraft v${appInfo.appVersion}` : ''}`}
+        >
+          <SkinHead userId={accountId} />
+          <span className="account-chip__text">
+            <strong>NEXTCRAFT</strong>
+            <span className="muted">
+              {accountLabel}
+              {accountIsGuest ? ' (гость)' : ''}
+            </span>
+          </span>
+          <IconGear size={15} />
+        </button>
       </aside>
       <main className="main">
         {backendError && <div className="backend-error">Backend: {backendError}</div>}

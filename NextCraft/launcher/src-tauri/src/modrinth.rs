@@ -547,6 +547,8 @@ mod tests {
 
 #[derive(Clone, Debug, Default)]
 pub struct CatalogQuery {
+    /// "mod" or "resourcepack".
+    pub project_type: &'static str,
     pub query: String,
     pub minecraft_version: Option<String>,
     pub loader: Option<String>,
@@ -559,7 +561,7 @@ pub struct CatalogQuery {
 /// Searches the public Modrinth catalog. Every filter is optional — the
 /// catalog works with zero installed configurations.
 pub fn catalog_search(agent: &Agent, q: &CatalogQuery) -> Result<ModrinthSearchResult, String> {
-    let mut facet_groups: Vec<Value> = vec![json!(["project_type:mod"])];
+    let mut facet_groups: Vec<Value> = vec![json!([format!("project_type:{}", q.project_type)])];
     if let Some(v) = q.minecraft_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         facet_groups.push(json!([format!("versions:{v}")]));
     }

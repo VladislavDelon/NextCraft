@@ -79,6 +79,9 @@ pub struct Instance {
     pub engine_settings: Option<EngineSettings>,
     pub created_at: String,
     pub updated_at: String,
+    /// Active instance used for automatic mod installation and version filtering
+    #[serde(default)]
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -555,6 +558,7 @@ impl InstanceStore {
             engine_settings,
             created_at: timestamp.clone(),
             updated_at: timestamp,
+            active: false,
         };
 
         validate_instance(&instance)?;
@@ -654,6 +658,51 @@ impl InstanceStore {
         validate_instance(&instance)?;
         self.save(&instance)?;
         Ok(instance)
+    }
+
+    /// Sets the active instance for automatic mod installation.
+    /// Only one instance can be active at a time.
+    pub fn set_active(&self, id: &str) -> Result<Instance, String> {
+        let mut target = self.get(id)?;
+        if target.game_type != GameType::MinecraftOriginal {
+            return Err("only Minecraft Original instances can be activated".to_string());
+        }
+
+        // Deactivate all other instances
+        let instances = self.list()?;
+        for mut instance in instances {
+            if instance.id != id && instance.active {
+                instance.active = false;
+                instance.updated_at = now();
+                let dir = self.instance_dir(&instance.id)?;
+                Self::write_instance(&dir, &instance)?;
+            }
+        }
+
+        // Activate the target instance
+        target.active = true;
+        target.updated_at = now();
+        self.save(&target)?;
+        Ok(target)
+    }
+
+    /// Gets the currently active instance, if any.
+    pub fn get_active(&self) -> Result<Option<Instance>, String> {
+        let instances = self.list()?;
+        Ok(instances.into_iter().find(|i| i.active))
+    }
+
+    /// Deactivates every instance.
+    pub fn clear_active(&self) -> Result<(), String> {
+        let instances = self.list()?;
+        for mut instance in instances {
+            if instance.active {
+                instance.active = false;
+                instance.updated_at = now();
+                self.save(&instance)?;
+            }
+        }
+        Ok(())
     }
 }
 

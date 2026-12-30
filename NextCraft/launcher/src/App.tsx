@@ -1,14 +1,9 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import AppLayout from './layouts/AppLayout';
 import UserGate from './components/UserGate';
 import Logo from './components/Logo';
-import HomePage from './pages/HomePage';
-import ModsPage from './pages/ModsPage';
-import NewInstancePage from './pages/NewInstancePage';
-import ManageInstancePage from './pages/ManageInstancePage';
-import SettingsPage from './pages/SettingsPage';
-import WorldsPage from './pages/WorldsPage';
-import GamesPage from './pages/GamesPage';
+import UpdateBanner from './components/UpdateBanner';
+import { syncSkin } from './skin';
 import {
   authStatus,
   currentLocalUser,
@@ -25,6 +20,27 @@ import type {
   UserInfo,
   View,
 } from './types';
+
+// Lazy load pages for faster initial startup
+const HomePage = lazy(() => import('./pages/HomePage'));
+const ModsPage = lazy(() => import('./pages/ModsPage'));
+const NewInstancePage = lazy(() => import('./pages/NewInstancePage'));
+const ManageInstancePage = lazy(() => import('./pages/ManageInstancePage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const MyWorldsPage = lazy(() => import('./pages/MyWorldsPage'));
+const ServersPage = lazy(() => import('./pages/ServersPage'));
+const AccountPage = lazy(() => import('./pages/AccountPage'));
+const EnginePage = lazy(() => import('./pages/EnginePage'));
+const ResourcePacksPage = lazy(() => import('./pages/ResourcePacksPage'));
+
+// Loading fallback for lazy-loaded pages
+function PageLoader() {
+  return (
+    <div className="page" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '400px' }}>
+      <p className="muted">Загрузка…</p>
+    </div>
+  );
+}
 
 export default function App() {
   const [view, setView] = useState<View>('home');
@@ -44,20 +60,7 @@ export default function App() {
 
   useEffect(() => {
     let alive = true;
-    getAppInfo()
-      .then((info) => {
-        if (alive) setAppInfo(info);
-      })
-      .catch((error) => {
-        if (alive) setBackendError(String(error));
-      });
-    getDataDir()
-      .then((info) => {
-        if (alive) setDataDir(info);
-      })
-      .catch((error) => {
-        if (alive) setBackendError(String(error));
-      });
+    // Critical: only fetch essential data on startup
     currentLocalUser()
       .then((user) => {
         if (alive) setLocalUser(user);
@@ -66,8 +69,29 @@ export default function App() {
       .finally(() => {
         if (alive) setGateReady(true);
       });
+
+    // Defer non-critical data loading
+    const deferredInit = setTimeout(() => {
+      if (!alive) return;
+      getAppInfo()
+        .then((info) => {
+          if (alive) setAppInfo(info);
+        })
+        .catch((error) => {
+          if (alive) setBackendError(String(error));
+        });
+      getDataDir()
+        .then((info) => {
+          if (alive) setDataDir(info);
+        })
+        .catch((error) => {
+          if (alive) setBackendError(String(error));
+        });
+    }, 100);
+
     return () => {
       alive = false;
+      clearTimeout(deferredInit);
     };
   }, []);
 
@@ -75,8 +99,15 @@ export default function App() {
   useEffect(() => {
     if (!localUser) return;
     refreshAuth();
+    syncSkin(localUser.id).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localUser?.id]);
+
+  const refreshUser = () => {
+    currentLocalUser()
+      .then(setLocalUser)
+      .catch((error) => setBackendError(String(error)));
+  };
 
   const refreshDataDir = () => {
     getDataDir()
@@ -121,35 +152,38 @@ export default function App() {
       backendError={backendError}
       accountLabel={localUser.username}
       accountIsGuest={localUser.isGuest}
+      accountId={localUser.id}
     >
       {/* Remount all pages when the active local user changes so every
           list/settings view reloads the new user's isolated data. */}
       <div key={localUser.id} className="user-scope">
-        {view === 'home' && <HomePage onNavigate={navigate} />}
-        {view === 'games' && <GamesPage onNavigate={navigate} />}
-        {view === 'mods' && <ModsPage />}
-        {view === 'worlds' && <WorldsPage onNavigate={navigate} />}
-        {view === 'settings' && (
-          <SettingsPage
-            dataDir={dataDir}
-            onDataDirChanged={refreshDataDir}
-            guest={guest}
-            onGuestChanged={setGuest}
-            auth={auth}
-            onAuthChanged={refreshAuth}
-          />
-        )}
-        {/* Modals */}
-        {view === 'new' && <NewInstancePage onBack={() => navigate('games')} />}
-        {view === 'manage' && (
-          <ManageInstancePage
-            instance={selected}
-            onBack={() => navigate('games')}
-            onOpenCatalog={() => navigate('mods')}
-            onOpenEngine={() => navigate('games')}
-          />
-        )}
+        <Suspense fallback={<PageLoader />}>
+          {view === 'home' && <HomePage onNavigate={navigate} />}
+          {view === 'servers' && <ServersPage />}
+          {view === 'mods' && <ModsPage />}
+          {view === 'worlds' && <MyWorldsPage onNavigate={navigate} />}
+          {view === 'settings' && (
+            <SettingsPage dataDir={dataDir} onDataDirChanged={refreshDataDir} />
+          )}
+          {view === 'account' && (
+            <AccountPage user={localUser} guest={guest} auth={auth} onGuestChanged={setGuest} onUserChanged={refreshUser} />
+          )}
+          {view === 'engine' && <EnginePage />}
+          {view === 'resourcepacks' && <ResourcePacksPage key="rp" />}
+          {view === 'shaders' && <ResourcePacksPage key="sh" kind="shaderpacks" />}
+          {/* Modals */}
+          {view === 'new' && <NewInstancePage onBack={() => navigate('worlds')} />}
+          {view === 'manage' && (
+            <ManageInstancePage
+              instance={selected}
+              onBack={() => navigate('worlds')}
+              onOpenCatalog={() => navigate('mods')}
+              onOpenEngine={() => navigate('engine')}
+            />
+          )}
+        </Suspense>
       </div>
+      <UpdateBanner />
     </AppLayout>
   );
 }

@@ -1,22 +1,31 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { IconPlay } from '../components/Icons';
-import { toastError, toastOk } from '../components/Toast';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  IconBell,
+  IconCalendar,
+  IconCube,
+  IconDatabase,
+  IconFolder,
+  IconGamepad,
+  IconGlobe,
+  IconMore,
+  IconPlay,
+  IconRefresh,
+  IconRocket,
+  IconSliders,
+} from '../components/Icons';
+import { toastError, toastOk, useToastHistory } from '../components/Toast';
 import {
   dataUsage,
-  engineStatus,
   gameStats,
   gameStatus,
-  launchEngineWorld,
   launchGame,
-  listEngineWorlds,
   listInstances,
   listWorlds,
+  openInstanceFolder,
   stopGame,
 } from '../api';
 import type {
   DataUsage,
-  EngineStatus,
-  EngineWorld,
   GameStats,
   GameStatus,
   Instance,
@@ -25,6 +34,9 @@ import type {
   WorldInfo,
 } from '../types';
 import { formatBytes, formatDuration } from './WorldsPage';
+import { ServerCards } from './ServersPage';
+import { NEWS } from '../servers';
+import { frontendCache, useCachedAsync } from '../hooks/useCache';
 
 interface Props {
   onNavigate: (view: View, instance?: Instance | null) => void;
@@ -77,16 +89,43 @@ function statusBadge(instance: Instance) {
 }
 
 export default function HomePage({ onNavigate }: Props) {
-  const [instances, setInstances] = useState<Instance[] | null>(null);
-  const [engine, setEngine] = useState<EngineStatus | null>(null);
-  const [worlds, setWorlds] = useState<EngineWorld[]>([]);
   const [heroId, setHeroId] = useState<string | null>(null);
   const [game, setGame] = useState<GameStatus | null>(null);
-  const [mcWorlds, setMcWorlds] = useState<WorldInfo[]>([]);
-  const [stats, setStats] = useState<GameStats | null>(null);
-  const [usage, setUsage] = useState<DataUsage | null>(null);
   const [busy, setBusy] = useState(false);
   const pollRef = useRef<number | null>(null);
+  const [reload, setReload] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const notifications = useToastHistory();
+  const [seenId, setSeenId] = useState(0);
+
+  // Cached data fetching with useCachedAsync
+  const { data: instances } = useCachedAsync<Instance[]>(
+    'home_instances',
+    () => listInstances().catch((err) => { toastError(String(err)); return []; }),
+    30000,
+    [reload]
+  );
+
+  const { data: mcWorlds } = useCachedAsync<WorldInfo[]>(
+    'home_worlds',
+    () => listWorlds().catch(() => []),
+    20000,
+    [reload]
+  );
+
+  const { data: stats } = useCachedAsync<GameStats | null>(
+    'home_stats',
+    () => gameStats().catch(() => null),
+    60000,
+    [reload]
+  );
+
+  const { data: usage } = useCachedAsync<DataUsage | null>(
+    'home_usage',
+    () => dataUsage().catch(() => null),
+    60000,
+    [reload]
+  );
 
   const mcInstances = useMemo(
     () => (instances ?? []).filter((i) => i.game_type === 'minecraft_original'),
@@ -112,20 +151,7 @@ export default function HomePage({ onNavigate }: Props) {
     return sorted.slice(0, 3);
   }, [mcInstances]);
 
-  const refresh = useCallback(() => {
-    listInstances()
-      .then(setInstances)
-      .catch((err) => toastError(String(err)));
-    engineStatus().then(setEngine).catch(() => setEngine(null));
-    listEngineWorlds().then(setWorlds).catch(() => setWorlds([]));
-    listWorlds().then(setMcWorlds).catch(() => setMcWorlds([]));
-    gameStats().then(setStats).catch(() => setStats(null));
-    dataUsage().then(setUsage).catch(() => setUsage(null));
-  }, []);
-
-  useEffect(refresh, [refresh]);
-
-  // Poll running state of the hero instance.
+  // Poll running state of the hero instance - only if hero exists and is installed
   const heroRunning = game?.running === true;
   useEffect(() => {
     if (!hero || hero.status !== 'installed') {
@@ -179,18 +205,13 @@ export default function HomePage({ onNavigate }: Props) {
     }
   };
 
-  const handleEnginePlay = async () => {
-    const world = worlds[0];
-    if (!world) {
-      onNavigate('games');
-      return;
-    }
-    try {
-      await launchEngineWorld(world.name, world.renderDistance, world.backend);
-      toastOk(`NextCraft Engine: мир «${world.name}»`);
-    } catch (err) {
-      toastError(String(err));
-    }
+  const refreshHome = () => {
+    ['home_instances', 'home_worlds', 'home_stats', 'home_usage'].forEach((key) => frontendCache.invalidate(key));
+    setReload((n) => n + 1);
+  };
+
+  const openFolder = () => {
+    if (hero) openInstanceFolder(hero.id).catch((err) => toastError(String(err)));
   };
 
   const lastLaunch = readLastLaunch();
@@ -200,118 +221,122 @@ export default function HomePage({ onNavigate }: Props) {
 
   const recentWorlds = useMemo(
     () =>
-      [...mcWorlds]
+      [...(mcWorlds ?? [])]
         .sort((a, b) => (b.last_saved_at ?? '').localeCompare(a.last_saved_at ?? ''))
         .slice(0, 3),
     [mcWorlds],
   );
 
   const runningCount = (stats?.running_sessions ?? 0) + (game?.running ? 1 : 0);
-  const totalWorldBytes = mcWorlds.reduce((sum, w) => sum + w.size.total_bytes, 0);
+  const totalWorldBytes = mcWorlds?.reduce((sum, w) => sum + w.size.total_bytes, 0) ?? 0;
+
+  const unread = notifications.length > 0 && notifications[0].id > seenId;
+  const stat = (icon: JSX.Element, value: string | number, label: string, view?: View) => (
+    <button type="button" className="stat-card stat-card--icon" disabled={!view} onClick={() => view && onNavigate(view)}>
+      {icon}
+      <span>
+        <span className="stat-card__value">{value}</span>
+        <span className="stat-card__label">{label}</span>
+      </span>
+    </button>
+  );
 
   return (
     <div className="page page--wide">
-      <header className="page-header">
+      <header className="home-header">
         <div>
           <h1>Главная</h1>
-          <p>Ваши игры NextCraft — выберите конфигурацию и запускайте.</p>
+          <p className="muted">Ваши игры NextCraft — выберите конфигурацию и запускайте.</p>
         </div>
         <div className="page-header__actions">
-          <button type="button" className="button button--primary" onClick={() => onNavigate('new')}>
-            Новая конфигурация
+          <div className="notifications">
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Уведомления"
+              title="Уведомления"
+              onClick={() => {
+                setShowNotifications((v) => !v);
+                setSeenId(notifications[0]?.id ?? 0);
+              }}
+            >
+              <IconBell />
+              {unread && <span className="notifications__dot" />}
+            </button>
+            {showNotifications && (
+              <div className="notifications__list">
+                {notifications.length === 0 && <p className="muted">Уведомлений пока нет.</p>}
+                {notifications.map((n) => (
+                  <p key={n.id}>{n.text}</p>
+                ))}
+              </div>
+            )}
+          </div>
+          <button type="button" className="button button--primary button--lg" onClick={() => onNavigate('new')}>
+            + Новая конфигурация
           </button>
         </div>
       </header>
 
       {hero ? (
         <section className="hero">
-          <div className="hero__top">
-            <div className="hero__game">
-              <div className="hero__tag">
-                {hero.game_type === 'nextcraft_engine' ? 'NextCraft Engine' : 'Minecraft Original'}
-              </div>
-              <h2 className="hero__title">{hero.name}</h2>
-              <p className="hero__subtitle">{loaderLine(hero)}</p>
-              <div className="hero__badges">
-                {hero.loader_type && (
-                  <span className="badge badge--loader">{LOADER_LABELS[hero.loader_type]}</span>
-                )}
-                {(() => {
-                  const b = statusBadge(hero);
-                  return <span className={`badge ${b.cls}`}>{b.text}</span>;
-                })()}
-                {heroRunning && <span className="badge badge--running">Запущена</span>}
-              </div>
-              <div className="hero__stats">
-                <div className="hero__stat">
-                  <span className="hero__stat-label">Память</span>
-                  <span className="hero__stat-value">{hero.memory_settings.memory_mb} MB</span>
-                </div>
-                <div className="hero__stat">
-                  <span className="hero__stat-label">Версия</span>
-                  <span className="hero__stat-value mono">{hero.minecraft_version ?? 'engine'}</span>
-                </div>
-                <div className="hero__stat">
-                  <span className="hero__stat-label">Последний запуск</span>
-                  <span className="hero__stat-value">
-                    {lastInstance && lastInstance.id === hero.id && lastLaunch
-                      ? new Date(lastLaunch.at).toLocaleString('ru-RU', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })
-                      : lastLaunch && lastInstance
-                        ? `${lastInstance.name}`
-                        : '—'}
-                  </span>
-                </div>
-              </div>
+          <div className="hero__tools">
+            <button type="button" className="icon-button" title="Обновить" aria-label="Обновить" onClick={refreshHome}>
+              <IconRefresh />
+            </button>
+            <button type="button" className="icon-button" title="Открыть папку" aria-label="Открыть папку" onClick={openFolder}>
+              <IconFolder />
+            </button>
+            <button type="button" className="icon-button" title="Управление" aria-label="Управление" onClick={() => onNavigate('manage', hero)}>
+              <IconMore />
+            </button>
+          </div>
+          <div className="hero__game">
+            <div className="hero__tag">Minecraft Original</div>
+            <h2 className="hero__title">{hero.name}</h2>
+            <p className="hero__subtitle">{loaderLine(hero)}</p>
+            <div className="hero__badges">
+              {hero.loader_type && <span className="badge badge--loader">{LOADER_LABELS[hero.loader_type]}</span>}
+              <span className={`badge ${statusBadge(hero).cls}`}>{statusBadge(hero).text}</span>
+              {heroRunning && <span className="badge badge--running">Запущена · PID {game?.pid}</span>}
             </div>
-            <div className="hero__actions">
-              {mcInstances.length > 1 && (
-                <select
-                  className="select"
-                  style={{ width: 'auto', minWidth: '180px' }}
-                  value={hero.id}
-                  onChange={(e) => setHeroId(e.target.value)}
-                  aria-label="Выбрать конфигурацию"
-                >
-                  {mcInstances.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.name} — {loaderLine(i)}
-                    </option>
-                  ))}
-                </select>
-              )}
-              {heroRunning ? (
-                <>
-                  <span className="badge badge--running" style={{ padding: '8px 14px', fontSize: '0.8rem' }}>
-                    PID {game?.pid}
-                  </span>
-                  <button type="button" className="button button--danger button--lg" onClick={handleStop}>
-                    Остановить
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="button button--primary hero__play"
-                  onClick={handlePlay}
-                  disabled={busy}
-                >
-                  <IconPlay size={15} />
-                  {busy ? 'Запуск…' : hero.status === 'installed' ? 'Играть' : 'Установить и играть'}
-                </button>
-              )}
-              <button
-                type="button"
-                className="button button--ghost"
-                onClick={() => onNavigate('manage', hero)}
-              >
-                Управление
+            <div className="hero__stats">
+              <span title="Память">
+                <IconDatabase size={15} /> {(hero.memory_settings.memory_mb / 1024).toFixed(1)} ГБ
+              </span>
+              <span title="Версия">
+                <IconCube size={15} /> {hero.minecraft_version ?? '—'}
+              </span>
+              <span title="Последний запуск">
+                <IconCalendar size={15} />{' '}
+                {lastLaunch && lastInstance?.id === hero.id
+                  ? new Date(lastLaunch.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+                  : '—'}
+              </span>
+            </div>
+          </div>
+          <div className="hero__actions">
+            <select className="select" value={hero.id} onChange={(e) => setHeroId(e.target.value)} aria-label="Выбрать конфигурацию">
+              {mcInstances.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name} — {loaderLine(i)}
+                </option>
+              ))}
+            </select>
+            {heroRunning ? (
+              <button type="button" className="button button--danger button--lg" onClick={handleStop}>
+                Остановить
               </button>
-            </div>
+            ) : (
+              <button type="button" className="button button--primary hero__play" onClick={handlePlay} disabled={busy}>
+                <IconPlay size={15} />
+                {busy ? 'Запуск…' : hero.status === 'installed' ? 'Играть' : 'Установить и играть'}
+              </button>
+            )}
+            <button type="button" className="button button--ghost button--lg" onClick={() => onNavigate('manage', hero)}>
+              <IconSliders size={16} />
+              Управление
+            </button>
           </div>
         </section>
       ) : (
@@ -319,41 +344,68 @@ export default function HomePage({ onNavigate }: Props) {
           <div className="hero__game">
             <div className="hero__tag">Начало работы</div>
             <h2 className="hero__title">Создайте первую конфигурацию</h2>
-            <p className="hero__subtitle">
-              Vanilla, Fabric или NeoForge — или запустите NextCraft Engine без авторизации.
-            </p>
+            <p className="hero__subtitle">Vanilla, Fabric или NeoForge — или откройте NextCraft Engine.</p>
           </div>
           <div className="hero__actions">
             <button type="button" className="button button--primary hero__play" onClick={() => onNavigate('new')}>
               <IconPlay size={15} />
               Новая конфигурация
             </button>
-            <button type="button" className="button button--ghost" onClick={() => onNavigate('games')}>
+            <button type="button" className="button button--ghost" onClick={() => onNavigate('engine')}>
               NextCraft Engine
             </button>
           </div>
         </section>
       )}
 
+      <div className="section-title">
+        <h2>Серверы NextCraft</h2>
+        <button type="button" className="link-button" onClick={() => onNavigate('servers')}>
+          Все серверы →
+        </button>
+      </div>
+      <ServerCards />
+
+      <div className="section-title">
+        <h2>Новости</h2>
+      </div>
+      <div className="news-list">
+        {NEWS.map((item) => (
+          <article key={item.title} className="news-item">
+            <strong>{item.title}</strong>
+            <p className="muted">{item.text}</p>
+          </article>
+        ))}
+      </div>
+
       {quickSlots.length > 0 && (
         <>
-          <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: '0 0 14px' }}>Быстрый доступ</h2>
-          <div className="quick-grid" style={{ marginBottom: '26px' }}>
+          <div className="section-title">
+            <h2>Быстрый доступ</h2>
+            <button type="button" className="link-button" onClick={() => onNavigate('worlds')}>
+              Все конфигурации →
+            </button>
+          </div>
+          <div className="quick-grid">
             {quickSlots.map((instance) => {
               const b = statusBadge(instance);
+              const icon = instance.loader_type === 'vanilla' ? 'grass' : instance.loader_type === 'fabric' ? 'fabric' : 'gear';
               return (
                 <button
                   key={instance.id}
                   type="button"
-                  className="quick-card"
+                  className={`quick-card quick-card--row ${hero?.id === instance.id ? 'quick-card--active' : ''}`}
                   onClick={() => onNavigate('manage', instance)}
                 >
-                  <span className="quick-card__name">
-                    {instance.name}
+                  <img src={`/art/icon-${icon}.svg`} alt="" />
+                  <span className="quick-card__body">
+                    <span className="quick-card__name">{instance.name}</span>
+                    <span className="quick-card__meta">
+                      {instance.loader_type ? LOADER_LABELS[instance.loader_type] : '—'} · {instance.minecraft_version ?? '—'}
+                    </span>
                     <span className={`badge ${b.cls}`}>{b.text}</span>
                   </span>
-                  <span className="quick-card__meta">{loaderLine(instance)}</span>
-                  <span className="quick-card__meta mono">{instance.memory_settings.memory_mb} MB RAM</span>
+                  <IconMore size={16} />
                 </button>
               );
             })}
@@ -361,79 +413,34 @@ export default function HomePage({ onNavigate }: Props) {
         </>
       )}
 
-      <div className="stat-cards" style={{ marginBottom: '26px' }}>
-        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('settings')}>
-          <div className="stat-card__value">{formatDuration(stats?.total_play_seconds)}</div>
-          <div className="stat-card__label">Время в играх</div>
-        </button>
-        <div className="stat-card">
-          <div className="stat-card__value">{mcInstances.length}</div>
-          <div className="stat-card__label">Конфигураций Minecraft</div>
-        </div>
-        <button type="button" className="stat-card stat-card--link" onClick={() => onNavigate('worlds')}>
-          <div className="stat-card__value">{mcWorlds.length}</div>
-          <div className="stat-card__label">Миров · {formatBytes(totalWorldBytes)}</div>
-        </button>
-        <div className="stat-card">
-          <div className="stat-card__value">{usage ? formatBytes(usage.total_bytes) : '—'}</div>
-          <div className="stat-card__label">Данные на диске</div>
-        </div>
-        <div className="stat-card">
-          <div className="stat-card__value">{runningCount}</div>
-          <div className="stat-card__label">Запущено сейчас</div>
-        </div>
+      <div className="stat-cards">
+        {stat(<IconGamepad size={24} />, formatDuration(stats?.total_play_seconds), 'Время в играх')}
+        {stat(<IconCube size={24} />, mcInstances.length, 'Конфигураций', 'worlds')}
+        {stat(<IconGlobe size={24} />, mcWorlds?.length ?? 0, `Миров · ${formatBytes(totalWorldBytes)}`, 'worlds')}
+        {stat(<IconDatabase size={24} />, usage ? formatBytes(usage.total_bytes) : '—', 'Данные на диске', 'settings')}
+        {stat(<IconRocket size={24} />, runningCount, 'Запущено сейчас')}
       </div>
 
       {recentWorlds.length > 0 && (
         <>
-          <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: '0 0 14px' }}>Последние миры</h2>
-          <div className="quick-grid" style={{ marginBottom: '26px' }}>
+          <div className="section-title">
+            <h2>Последние миры</h2>
+          </div>
+          <div className="quick-grid">
             {recentWorlds.map((w) => (
-              <button
-                key={`${w.instance_id}/${w.world}`}
-                type="button"
-                className="quick-card"
-                onClick={() => onNavigate('worlds')}
-              >
+              <button key={`${w.instance_id}/${w.world}`} type="button" className="quick-card" onClick={() => onNavigate('worlds')}>
                 <span className="quick-card__name">{w.display_name}</span>
                 <span className="quick-card__meta">
                   {w.profile_name} · {formatBytes(w.size.total_bytes)}
                 </span>
                 <span className="quick-card__meta">
-                  {w.last_saved_at
-                    ? `Сохранён ${new Date(w.last_saved_at).toLocaleDateString('ru-RU')}`
-                    : '—'}
+                  {w.last_saved_at ? `Сохранён ${new Date(w.last_saved_at).toLocaleDateString('ru-RU')}` : '—'}
                 </span>
               </button>
             ))}
           </div>
         </>
       )}
-
-      <section className="engine-banner">
-        <div className="engine-banner__icon">N</div>
-        <div className="engine-banner__body">
-          <div className="engine-banner__title">NextCraft Engine</div>
-          <div className="engine-banner__desc">
-            Собственный движок NextCraft — работает как гость, без Microsoft и интернета.
-            {worlds.length > 0 ? ` ${worlds.length} мир(а) сохранено.` : ' Миров пока нет.'}
-          </div>
-        </div>
-        <div className="hero__actions">
-          {engine?.exeFound === false && (
-            <span className="badge badge--warn">EXE не найден</span>
-          )}
-          {worlds.length > 0 && engine?.exeFound !== false && (
-            <button type="button" className="button button--primary" onClick={handleEnginePlay}>
-              <IconPlay size={14} />
-              Играть
-            </button>
-          )}
-          <button type="button" className="button button--ghost" onClick={() => onNavigate('games')}>
-            {worlds.length > 0 ? 'Миры' : 'Открыть'}
-          </button>
-        </div>
-      </section>
     </div>
   );
 }

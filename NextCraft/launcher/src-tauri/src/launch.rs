@@ -282,6 +282,23 @@ fn profile_id_for(instance: &Instance) -> Result<String, String> {
 /// `version` must be the resolved (inheritance-merged) profile JSON.
 /// Pure with respect to the file system except reading the version JSON that
 /// is passed in; used by both the real launch path and unit tests.
+/// Adds the user's JVM and window options to the launch arguments.
+fn apply_user_launch_settings(args: &mut Vec<String>, settings: &Value) {
+    let jvm = settings.get("jvmArgs").and_then(Value::as_str).unwrap_or_default();
+    // Right after -Xmx, so the options stay in front of the main class.
+    for (index, arg) in jvm.split_whitespace().filter(|a| a.starts_with('-')).enumerate() {
+        args.insert(1 + index, arg.to_string());
+    }
+    for (key, flag) in [("windowWidth", "--width"), ("windowHeight", "--height")] {
+        if let Some(value) = settings.get(key).and_then(Value::as_u64) {
+            args.extend([flag.to_string(), value.to_string()]);
+        }
+    }
+    if settings.get("fullscreen").and_then(Value::as_bool) == Some(true) {
+        args.push("--fullscreen".to_string());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_launch_plan(
     data_root: &Path,
@@ -549,6 +566,7 @@ impl LaunchManager {
             .map_err(|error| format!("failed to clone log handle: {error}"))?;
 
         let mut command = Command::new(&plan.java);
+        crate::procutil::no_window(&mut command);
         command
             .args(&plan.args)
             .current_dir(&plan.cwd)
@@ -805,6 +823,13 @@ impl LaunchManager {
             memory_mb,
             session,
         )?;
+        if let Ok(user_root) = crate::users::active_user_root() {
+            apply_user_launch_settings(&mut plan.args, &crate::users::load_user_settings(&user_root));
+            // A broken skin must not stop the game from starting.
+            if let Err(error) = crate::extras::apply_skin(&plan.cwd, &user_root) {
+                tracing::warn!("{error}");
+            }
+        }
         if let Some(world) = quick_play_world.map(str::trim).filter(|w| !w.is_empty()) {
             plan.args.push("--quickPlaySingleplayer".to_string());
             plan.args.push(world.to_string());
@@ -879,7 +904,7 @@ impl LaunchManager {
         // Graceful first: taskkill without /F delivers WM_CLOSE to GUI windows,
         // letting Minecraft shut down and save. Console-only processes cannot
         // handle it, so a force-kill fallback runs after a grace period.
-        let _ = Command::new("taskkill")
+        let _ = crate::procutil::no_window(&mut Command::new("taskkill"))
             .args(["/PID", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -889,7 +914,7 @@ impl LaunchManager {
             thread::sleep(Duration::from_secs(GRACEFUL_STOP_SECS));
             let guard = force_slot.lock().expect("slot lock");
             if guard.state == ProcState::Running {
-                let _ = Command::new("taskkill")
+                let _ = crate::procutil::no_window(&mut Command::new("taskkill"))
                     .args(["/F", "/PID", &pid.to_string()])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1096,7 +1121,7 @@ fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
 fn process_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        let output = Command::new("tasklist")
+        let output = crate::procutil::no_window(&mut Command::new("tasklist"))
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1127,7 +1152,7 @@ fn process_alive(pid: u32) -> bool {
 /// Reads the command line of `pid`, or `None` when it cannot be determined.
 #[cfg(windows)]
 fn process_command_line(pid: u32) -> Option<String> {
-    let output = Command::new("powershell")
+    let output = crate::procutil::no_window(&mut Command::new("powershell"))
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -1204,6 +1229,7 @@ pub(crate) fn spawn_for_test(
         .open(log_path)
         .map_err(|error| format!("failed to open log: {error}"))?;
     let mut command = Command::new(exe);
+    crate::procutil::no_window(&mut command);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -1331,6 +1357,19 @@ mod tests {
                 ]
             }
         })
+    }
+
+    #[test]
+    fn user_launch_settings_keep_main_class_after_jvm_args() {
+        let mut args = vec!["-Xmx1G".to_string(), "Main".to_string()];
+        let settings = serde_json::json!({
+            "jvmArgs": "-XX:+UseZGC junk -Da=b", "windowWidth": 1280, "windowHeight": 720, "fullscreen": true
+        });
+        super::apply_user_launch_settings(&mut args, &settings);
+        assert_eq!(
+            args,
+            ["-Xmx1G", "-XX:+UseZGC", "-Da=b", "Main", "--width", "1280", "--height", "720", "--fullscreen"]
+        );
     }
 
     #[test]

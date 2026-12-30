@@ -108,7 +108,9 @@ public final class Bridge {
         ChunkFormat.encodeInto(chunk, palette, patternIndices(), 11, 12);
         expect(submitChunkTask(42, chunk) == 0, "submit failed");
         long[] record = pollOne(pool, 10000);
-        expect(record != null, "async result timeout");
+        if (record == null) {
+            throw new AssertionError("async result timeout");
+        }
         expect(record[0] == 42, "task id=" + record[0]);
         expect(record[1] == 0, "async status=" + record[1]);
         expect(record[2] == patternSolid(), "async solid=" + record[2]);
@@ -120,7 +122,9 @@ public final class Bridge {
         bad.putInt(0, 0);
         expect(submitChunkTask(43, bad) == 0, "bad submit failed");
         record = pollOne(pool, 10000);
-        expect(record != null, "bad async result timeout");
+        if (record == null) {
+            throw new AssertionError("bad async result timeout");
+        }
         expect(record[0] == 43, "bad task id=" + record[0]);
         expect(record[1] == 1, "bad async status=" + record[1]);
         pool.release(bad);

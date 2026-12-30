@@ -350,7 +350,7 @@ export default function DiagnosticsPage() {
                       <div className="stat-card__value">
                         {diag ? diag.crash_reports.length : '—'}
                         {diag?.latest_crash_report && (
-                          <div className="mono muted" style={{ fontSize: '0.7rem', marginTop: 4 }}>
+                          <div className="mono muted" style={{ fontSize: '0.8125rem', marginTop: 4 }}>
                             {diag.latest_crash_report}
                           </div>
                         )}
@@ -378,7 +378,7 @@ export default function DiagnosticsPage() {
                         <>
                           <strong>Отсутствующие зависимости:</strong>
                           {modDeps.missing.map((d) => (
-                            <div key={d} className="mono" style={{ fontSize: '0.78rem' }}>
+                            <div key={d} className="mono" style={{ fontSize: '0.875rem' }}>
                               {d}
                             </div>
                           ))}
@@ -388,7 +388,7 @@ export default function DiagnosticsPage() {
                         <>
                           <strong>Отключённые зависимости:</strong>
                           {modDeps.disabled.map((d) => (
-                            <div key={d} className="mono" style={{ fontSize: '0.78rem' }}>
+                            <div key={d} className="mono" style={{ fontSize: '0.875rem' }}>
                               {d}
                             </div>
                           ))}
@@ -405,7 +405,7 @@ export default function DiagnosticsPage() {
                     <div className="notice notice--warn" style={{ marginTop: 12 }}>
                       <strong>Возможные дубликаты модов:</strong>
                       {modDuplicates.map(([key, files]) => (
-                        <div key={key} className="mono" style={{ fontSize: '0.78rem' }}>
+                        <div key={key} className="mono" style={{ fontSize: '0.875rem' }}>
                           {key}: {files.join(', ')}
                         </div>
                       ))}

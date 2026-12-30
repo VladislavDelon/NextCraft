@@ -104,6 +104,19 @@ fn build_agent(read_timeout_secs: u64) -> Agent {
         .build()
 }
 
+/// Deletes the old jar of a mod that was just installed under another name.
+fn remove_replaced(
+    mods_dir: &Path,
+    present: &HashMap<String, crate::extras::InstalledProject>,
+    installed: &[(String, crate::modrinth::ModrinthVersion, String)],
+) {
+    for (file_name, _, project_id) in installed {
+        if let Some(old) = present.get(project_id).filter(|p| &p.file_name != file_name) {
+            let _ = fs::remove_file(mods_dir.join(&old.file_name));
+        }
+    }
+}
+
 pub(crate) fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let path = Path::new(rel);
     if path.is_absolute()
@@ -277,6 +290,23 @@ impl InstallManager {
             .lock()
             .expect("active versions lock")
             .remove(version_key);
+    }
+
+    /// True when the shared Minecraft and loader files of this configuration
+    /// are already on disk, so nothing has to be downloaded again.
+    pub fn is_ready(&self, instance: &crate::instances::Instance) -> bool {
+        let Some(mc_version) = instance.minecraft_version.as_deref() else {
+            return false;
+        };
+        let (profile_id, label, needs_jar) = match (instance.loader_type, instance.loader_version.as_deref()) {
+            (Some(LoaderType::Vanilla), _) => return self.verify_installed_files(mc_version).is_ok(),
+            (Some(LoaderType::NeoForge), Some(v)) => (format!("neoforge-{v}"), "NeoForge", true),
+            (Some(LoaderType::Fabric), Some(v)) => (fabric::profile_id(v, mc_version), "Fabric", false),
+            _ => return false,
+        };
+        mc_version == SUPPORTED_VERSION
+            && self.verify_installed_files(mc_version).is_ok()
+            && self.verify_loader_profile("", &self.mc_root(), &profile_id, label, needs_jar).is_ok()
     }
 
     pub fn start_minecraft_install(&self, instance_id: &str) -> Result<String, String> {
@@ -590,6 +620,7 @@ impl InstallManager {
             .try_clone()
             .map_err(|error| format!("failed to clone log handle: {error}"))?;
         let mut command = Command::new(&java);
+        crate::procutil::no_window(&mut command);
         command.arg("-jar").arg(installer_path);
         for arg in args {
             command.arg(arg);
@@ -724,6 +755,9 @@ impl InstallManager {
         let profile_id = format!("neoforge-{version}");
         let mc_root = self.prepare_mc_base(job_id, instance_id)?;
         let profile_dir = mc_root.join("versions").join(&profile_id);
+        if self.verify_loader_profile(job_id, &mc_root, &profile_id, "NeoForge", true).is_ok() {
+            return self.finish_loader_install(job_id, format!("NeoForge {version} уже скачан"));
+        }
 
         let installer_path = profile_dir.join(format!("neoforge-{version}-installer.jar"));
         self.download_installer_jar(
@@ -764,6 +798,10 @@ impl InstallManager {
         let profile_id = fabric::profile_id(loader_version, SUPPORTED_VERSION);
         let mc_root = self.prepare_mc_base(job_id, instance_id)?;
         let profile_dir = mc_root.join("versions").join(&profile_id);
+
+        if self.verify_loader_profile(job_id, &mc_root, &profile_id, "Fabric", false).is_ok() {
+            return self.finish_loader_install(job_id, format!("Fabric Loader {loader_version} уже скачан"));
+        }
 
         // The Fabric installer is versioned independently of the loader;
         // always use the latest stable release from the official Maven repo.
@@ -1411,6 +1449,173 @@ impl InstallManager {
         Ok(job_id)
     }
 
+    /// Starts a bulk mod install for multiple mods at once. Resolves all
+    /// dependencies across all mods and installs them in a single job.
+    pub fn start_bulk_mod_install(
+        &self,
+        instance_id: &str,
+        mods: &[(String, String)], // (project_id, version_id)
+    ) -> Result<String, String> {
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        if instance.game_type != GameType::MinecraftOriginal {
+            return Err("mods are only available for Minecraft Original".to_string());
+        }
+        let loader = instance
+            .loader_type
+            .ok_or_else(|| "instance has no loader_type".to_string())?;
+        let loader_slug = crate::modrinth::loader_slug(loader)
+            .ok_or_else(|| "Vanilla profiles cannot install mods".to_string())?;
+        let mc_version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+
+        {
+            let active_instances = self.inner.active_instances.lock().expect("active instances lock");
+            if active_instances.contains(instance_id) {
+                return Err("an install is already running for this instance".to_string());
+            }
+        }
+
+        let client = build_agent(120);
+        let total_mods = mods.len();
+
+        // Resolve all mods and their dependencies
+        let mut all_resolved = Vec::new();
+        let mut seen = HashSet::new();
+
+        for (project_id, version_id) in mods {
+            if seen.contains(&(project_id.clone(), version_id.clone())) {
+                continue;
+            }
+            seen.insert((project_id.clone(), version_id.clone()));
+
+            let version = crate::modrinth::get_version(&client, version_id)?;
+            crate::mods::resolve_install(
+                &client,
+                &version,
+                project_id,
+                &version.name,
+                &mc_version,
+                loader_slug,
+            )?;
+            all_resolved.push((project_id.clone(), version_id.clone(), version.name.clone()));
+        }
+
+        let job_id = Uuid::new_v4().to_string();
+        let mut state = InstallState::new(&job_id, instance_id, &format!("bulk {} mods", total_mods));
+        state.done = 0;
+        state.total = total_mods;
+        self.register_job(&job_id, state, Some(instance_id), "bulk-mods");
+
+        let manager = self.clone();
+        let job = job_id.clone();
+        let iid = instance_id.to_string();
+        let resolved_mods = all_resolved.clone();
+        thread::spawn(move || manager.run_bulk_mod_install(&job, &iid, &resolved_mods));
+        Ok(job_id)
+    }
+
+    fn run_bulk_mod_install(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        mods: &[(String, String, String)], // (project_id, version_id, version_name)
+    ) {
+        let result = self.bulk_mod_install_inner(job_id, instance_id, mods);
+        self.finish_job(job_id, instance_id, "bulk-mods", result);
+    }
+
+    fn bulk_mod_install_inner(
+        &self,
+        job_id: &str,
+        instance_id: &str,
+        mods: &[(String, String, String)],
+    ) -> Result<(), String> {
+        let client = build_agent(300);
+        let store = InstanceStore::new(self.instances_dir());
+        let instance = store.get(instance_id)?;
+        let loader = instance
+            .loader_type
+            .ok_or_else(|| "instance has no loader_type".to_string())?;
+        let loader_slug = crate::modrinth::loader_slug(loader)
+            .ok_or_else(|| "Vanilla profiles cannot install mods".to_string())?;
+        let mc_version = instance
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| "instance has no minecraft_version".to_string())?;
+
+        let data_root = crate::users::active_user_root()?;
+        let mods_dir = crate::mods::mods_dir(&data_root, &instance)?;
+        let total = mods.len();
+
+        for (idx, (project_id, version_id, version_name)) in mods.iter().enumerate() {
+            self.update_state(job_id, |state| {
+                state.stage = "install".to_string();
+                state.current = format!("Installing {}/{}: {}", idx + 1, total, version_name);
+                state.done = idx;
+                state.total = total;
+                state.percent = idx as f64 / total.max(1) as f64 * 100.0;
+            });
+
+            // Install each mod using download_resolved
+            let version = crate::modrinth::get_version(&client, version_id)?;
+            let mut resolved = crate::mods::resolve_install(
+                &client,
+                &version,
+                project_id,
+                version_name,
+                &mc_version,
+                loader_slug,
+            )?;
+            // Re-read each time: earlier mods of this batch add libraries.
+            let present = crate::extras::installed_projects(&client, &mods_dir).unwrap_or_default();
+            resolved
+                .files
+                .retain(|f| &f.project_id == project_id || !present.contains_key(&f.project_id));
+
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let installed = crate::mods::download_resolved(
+                &client,
+                &data_root,
+                &instance,
+                &resolved,
+                &cancel,
+                &mut |file, downloaded, total| {
+                    self.update_state(job_id, |state| {
+                        state.stage = "download".to_string();
+                        state.current = format!("Downloading: {}", file);
+                        state.done = downloaded as usize;
+                        state.total = total as usize;
+                    });
+                },
+            )?;
+
+            remove_replaced(&mods_dir, &present, &installed);
+
+            // Record the installed mods in the index
+            for (file_name, version, project_id) in installed {
+                let _ = crate::mods::record_mod_source(
+                    &data_root,
+                    &instance.id,
+                    &file_name,
+                    &version,
+                    &project_id,
+                    None, // project_slug is not available in ModrinthVersion
+                );
+            }
+        }
+
+        self.update_state(job_id, |state| {
+            state.stage = "done".to_string();
+            state.current = "Bulk install completed".to_string();
+            state.done = total;
+        });
+
+        Ok(())
+    }
+
     fn run_mod_install(
         &self,
         job_id: &str,
@@ -1452,7 +1657,7 @@ impl InstallManager {
             state.current = "Resolving mod and dependencies".to_string();
         });
         let version = crate::modrinth::get_version(&client, version_id)?;
-        let resolved = crate::mods::resolve_install(
+        let mut resolved = crate::mods::resolve_install(
             &client,
             &version,
             project_id,
@@ -1460,6 +1665,11 @@ impl InstallManager {
             &mc_version,
             loader_slug,
         )?;
+        let mods_dir = crate::mods::mods_dir(&self.user_root(), &instance)?;
+        let present = crate::extras::installed_projects(&client, &mods_dir).unwrap_or_default();
+        resolved
+            .files
+            .retain(|f| f.project_id == project_id || !present.contains_key(&f.project_id));
         if resolved.files.is_empty() {
             return Err("mod version has no downloadable files".to_string());
         }
@@ -1504,6 +1714,7 @@ impl InstallManager {
             state.done = installed.len();
         });
         crate::mods::record_installed(&self.user_root(), instance_id, &installed)?;
+        remove_replaced(&mods_dir, &present, &installed);
 
         let mut summary = format!("Installed {} mod file(s)", installed.len());
         if !resolved.warnings.is_empty() {

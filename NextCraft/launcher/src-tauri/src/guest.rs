@@ -74,9 +74,19 @@ pub fn get_profile() -> GuestProfile {
 
 fn default_profile() -> GuestProfile {
     GuestProfile {
-        name: DEFAULT_NAME.to_string(),
+        name: match crate::users::current_user() {
+            Ok(Some(user)) if !user.is_guest => default_name(&user.username),
+            _ => DEFAULT_NAME.to_string(),
+        },
         created_at: unix_now(),
     }
+}
+
+/// A new account plays under its login when Minecraft accepts it as a name.
+fn default_name(login: &str) -> String {
+    let valid = (3..=16).contains(&login.len())
+        && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if valid { login } else { DEFAULT_NAME }.to_string()
 }
 
 fn save_profile(profile: &GuestProfile) -> Result<(), String> {
@@ -100,6 +110,14 @@ pub fn set_name(raw: &str) -> Result<GuestProfile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_account_uses_login_only_when_minecraft_accepts_it() {
+        assert_eq!(default_name("Second_2"), "Second_2");
+        assert_eq!(default_name("ab"), DEFAULT_NAME);
+        assert_eq!(default_name("Влад"), DEFAULT_NAME);
+        assert_eq!(default_name("a.b-c"), DEFAULT_NAME);
+    }
 
     #[test]
     fn validates_names() {

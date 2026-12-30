@@ -11,6 +11,7 @@ interface ToastItem {
 type Listener = (items: ToastItem[]) => void;
 
 let items: ToastItem[] = [];
+let history: ToastItem[] = [];
 let nextId = 1;
 const listeners = new Set<Listener>();
 
@@ -21,6 +22,7 @@ function emit() {
 function push(kind: ToastKind, text: string) {
   const id = nextId++;
   items = [...items, { id, kind, text }];
+  history = [{ id, kind, text }, ...history].slice(0, 10);
   emit();
   window.setTimeout(() => dismiss(id), kind === 'error' ? 7000 : 4000);
 }
@@ -38,6 +40,19 @@ export function toastInfo(text: string) {
 function dismiss(id: number) {
   items = items.filter((item) => item.id !== id);
   emit();
+}
+
+/** Last notifications of this session, newest first. */
+export function useToastHistory(): ToastItem[] {
+  const [list, setList] = useState(history);
+  useEffect(() => {
+    const listener: Listener = () => setList(history);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }, []);
+  return list;
 }
 
 const ICONS: Record<ToastKind, string> = { ok: '✓', error: '✕', info: 'i' };

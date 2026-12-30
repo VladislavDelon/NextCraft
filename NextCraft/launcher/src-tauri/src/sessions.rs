@@ -154,7 +154,7 @@ pub struct GameStats {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
+        crate::procutil::no_window(&mut std::process::Command::new("tasklist"))
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

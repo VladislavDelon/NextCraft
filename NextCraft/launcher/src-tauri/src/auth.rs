@@ -154,6 +154,12 @@ pub fn offline_uuid(name: &str) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Clears the Microsoft auth tokens from the credential store.
+/// Used when deleting a user account that had Microsoft auth.
+pub fn clear_microsoft_auth() -> Result<(), String> {
+    KeyringStore.clear()
+}
+
 /// Persistent storage for the Microsoft refresh token. The production
 /// implementation uses Windows Credential Manager; tests use an in-memory
 /// implementation.
@@ -723,6 +729,8 @@ impl AuthManager {
                                 .save(refresh_token.as_deref().unwrap_or(""));
                             match store_result {
                                 Ok(()) => {
+                                    // Mark the current user as having Microsoft auth
+                                    let _ = crate::users::mark_microsoft_auth();
                                     self.set_phase(Phase::SignedIn(session.profile.clone()));
                                 }
                                 Err(error) => {

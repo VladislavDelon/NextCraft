@@ -122,7 +122,7 @@ export default function NewInstancePage({ onBack }: Props) {
 
   return (
     <div className="page page--narrow">
-      <header className="page-header">
+      <header className="page-header page-header--sticky">
         <div>
           <h1>Новая конфигурация</h1>
           <p className="muted">Создание изолированной игровой конфигурации. Установка файлов — на следующих этапах.</p>
@@ -169,15 +169,6 @@ export default function NewInstancePage({ onBack }: Props) {
             >
               <strong>Minecraft Original</strong>
               <span>Vanilla, NeoForge или Fabric на официальном runtime Minecraft.</span>
-            </button>
-            <button
-              type="button"
-              className={`type-card ${gameType === 'nextcraft_engine' ? 'type-card--selected' : ''}`}
-              onClick={() => setGameType('nextcraft_engine')}
-            >
-              <strong>NextCraft Engine</strong>
-              <span>Конфигурация собственного движка. Миры создаются и запускаются в разделе «NextCraft Engine» без авторизации.</span>
-              <em className="badge badge--engine">Без авторизации</em>
             </button>
           </div>
         )}
@@ -317,7 +308,7 @@ export default function NewInstancePage({ onBack }: Props) {
 
         {error && <p className="notice notice--error">{error}</p>}
 
-        <div className="form__footer">
+        <div className="form__footer form__footer--sticky">
           <button
             type="button"
             className="button button--ghost"

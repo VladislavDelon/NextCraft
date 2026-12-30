@@ -49,6 +49,22 @@ pub struct ModpackFile {
     pub downloads: Vec<ModpackDownload>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModpackCategory {
+    #[default]
+    Vanilla,
+    Fantasy,
+    Industrial,
+    Hardcore,
+    Adventure,
+    Technology,
+    Magic,
+    Exploration,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Modpack {
@@ -67,6 +83,9 @@ pub struct Modpack {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    /// Category for filtering modpacks
+    #[serde(default)]
+    pub category: ModpackCategory,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,6 +99,7 @@ pub struct ModpackSummary {
     pub loader_version: Option<String>,
     pub file_count: usize,
     pub updated_at: String,
+    pub category: ModpackCategory,
 }
 
 fn now() -> String {
@@ -190,6 +210,7 @@ pub fn list_modpacks(data_root: &Path) -> Result<Vec<ModpackSummary>, String> {
                 loader_version: pack.loader_version,
                 file_count: pack.files.len(),
                 updated_at: pack.updated_at,
+                category: pack.category,
             });
         }
     }
@@ -208,6 +229,7 @@ pub fn create_modpack(
     minecraft_version: &str,
     loader_type: LoaderType,
     loader_version: Option<String>,
+    category: ModpackCategory,
 ) -> Result<Modpack, String> {
     let name = validate_name(name)?;
     if minecraft_version.trim().is_empty() {
@@ -230,6 +252,7 @@ pub fn create_modpack(
         files: Vec::new(),
         created_at: timestamp.clone(),
         updated_at: timestamp,
+        category,
     };
     save_modpack(data_root, &pack)?;
     Ok(pack)
@@ -496,6 +519,7 @@ pub fn import_mrpack(data_root: &Path, archive_path: &Path) -> Result<Modpack, S
         files,
         created_at: timestamp.clone(),
         updated_at: timestamp,
+        category: ModpackCategory::default(),
     };
 
     let dir = modpack_dir(data_root, &pack.id)?;
@@ -868,6 +892,7 @@ mod tests {
             "1.21.1",
             LoaderType::Fabric,
             Some("0.20.1".to_string()),
+            ModpackCategory::Vanilla,
         )
         .unwrap();
         assert_eq!(pack.loader_type, LoaderType::Fabric);
@@ -884,7 +909,7 @@ mod tests {
     fn vanilla_modpack_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
-        assert!(create_modpack(&root, "x", "", "1.21.1", LoaderType::Vanilla, None).is_err());
+        assert!(create_modpack(&root, "x", "", "1.21.1", LoaderType::Vanilla, None, ModpackCategory::Vanilla).is_err());
     }
 
     fn write_test_mrpack(path: &Path) {
@@ -969,7 +994,7 @@ mod tests {
     fn plan_install_enforces_compat() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
-        let pack = create_modpack(&root, "P", "", "1.21.1", LoaderType::Fabric, None).unwrap();
+        let pack = create_modpack(&root, "P", "", "1.21.1", LoaderType::Fabric, None, ModpackCategory::Vanilla).unwrap();
         // Fabric instance is compatible.
         let fabric = instance(temp.path(), LoaderType::Fabric);
         let plan = plan_install(&root, &fabric, &pack.id).unwrap();
@@ -983,7 +1008,7 @@ mod tests {
     fn install_files_skips_hash_verified_existing() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
-        let pack = create_modpack(&root, "P", "", "1.21.1", LoaderType::Fabric, None).unwrap();
+        let pack = create_modpack(&root, "P", "", "1.21.1", LoaderType::Fabric, None, ModpackCategory::Vanilla).unwrap();
         // Inject a file entry whose content already exists in the game dir.
         let inst = instance(temp.path(), LoaderType::Fabric);
         let game_dir = InstanceStore::new(temp.path().join("instances"))

@@ -17,6 +17,7 @@ public final class NextCraftCommands {
     private NextCraftCommands() {
     }
 
+    @SuppressWarnings("null")
     public static void onRegisterCommands(RegisterCommandsEvent event) {
         event.getDispatcher().register(Commands.literal("nextcraft_test").executes(context -> {
             CommandSourceStack source = context.getSource();

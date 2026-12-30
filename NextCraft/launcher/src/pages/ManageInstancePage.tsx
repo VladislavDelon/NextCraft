@@ -4,6 +4,7 @@ import InstallPanel from '../components/InstallPanel';
 import LaunchPanel from '../components/LaunchPanel';
 import ModsPanel from '../components/ModsPanel';
 import { engineStatus, listEngineWorlds, updateInstanceSettings } from '../api';
+import DeleteInstanceModal from '../components/DeleteInstanceModal';
 import type { EngineStatus, EngineWorld, GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
 interface Props {
@@ -42,6 +43,7 @@ function subtitle(instance: Instance): string {
 }
 
 export default function ManageInstancePage({ instance, onBack, onOpenCatalog, onOpenEngine }: Props) {
+  const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState<string>('Моды');
   const [current, setCurrent] = useState<Instance | null>(instance);
   const [javaPath, setJavaPath] = useState('');
@@ -121,7 +123,7 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
 
   return (
     <div className="page">
-      <header className="page-header">
+      <header className="page-header page-header--sticky">
         <div>
           <h1>{current.name}</h1>
           <p className="muted">{subtitle(current)}</p>
@@ -131,11 +133,15 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
             {GAME_LABELS[current.game_type]}
           </span>
           <span className="badge badge--status">{STATUS_LABELS[current.status]}</span>
+          <button type="button" className="button button--danger" onClick={() => setDeleting(true)}>
+            Удалить конфигурацию
+          </button>
           <button type="button" className="button button--ghost" onClick={onBack}>
             ← К конфигурациям
           </button>
         </div>
       </header>
+      {deleting && <DeleteInstanceModal instance={current} onClose={() => setDeleting(false)} onDeleted={onBack} />}
 
       <div className="tabs" role="tablist">
         {tabs.map((item) => (

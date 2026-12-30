@@ -4,6 +4,7 @@ use std::fs;
 use tracing::{info, warn};
 
 use crate::auth::{AuthManager, AuthStatus, DevicePrompt, MinecraftSession};
+use crate::cache::CacheManager;
 use crate::installer::{InstallManager, InstallState, VerifyReport};
 use crate::instances::{
     CreateInstanceInput, DeleteInstanceInput, DuplicateInstanceInput, GameType, Instance,
@@ -15,10 +16,12 @@ use crate::minecraft;
 use crate::modpacks::{self, Modpack};
 use crate::mods::{self, InstalledMod};
 use crate::paths;
+use crate::worlds::{self, CreateWorldInput};
 use ureq::Agent;
 use tauri::State;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     pub name: String,
     pub version: String,
@@ -40,7 +43,7 @@ pub struct EnsureDataDirResult {
     pub created_dirs: Vec<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_app_info() -> Result<AppInfo, String> {
     let info = os_info::get();
     let app = AppInfo {
@@ -54,7 +57,7 @@ pub fn get_app_info() -> Result<AppInfo, String> {
     Ok(app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_data_dir() -> Result<DataDirInfo, String> {
     let (path, exists) = paths::data_root_exists()?;
     let result = DataDirInfo {
@@ -65,7 +68,7 @@ pub fn get_data_dir() -> Result<DataDirInfo, String> {
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ensure_data_dir() -> Result<EnsureDataDirResult, String> {
     let (path, root_existed, created_dirs) = paths::ensure_data_root()?;
     let result = EnsureDataDirResult {
@@ -82,14 +85,14 @@ pub fn ensure_data_dir() -> Result<EnsureDataDirResult, String> {
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn legacy_data_info() -> Result<paths::LegacyDataInfo, String> {
     let info = paths::legacy_data_info()?;
     info!("legacy_data_info -> exists={} files={}", info.exists, info.files);
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn migrate_legacy_data() -> Result<paths::MigrationReport, String> {
     let report = paths::migrate_legacy_data()?;
     info!(
@@ -103,52 +106,113 @@ fn instance_store() -> Result<InstanceStore, String> {
     Ok(InstanceStore::new(paths::instances_dir()?))
 }
 
-#[tauri::command]
-pub fn list_instances() -> Result<Vec<Instance>, String> {
-    let instances = instance_store()?.list()?;
-    info!("list_instances -> {}", instances.len());
+#[tauri::command(async)]
+pub fn list_instances(cache: State<CacheManager>) -> Result<Vec<Instance>, String> {
+    let key = "all_instances";
+    let json = cache.get_instances(key, || {
+        let instances = instance_store()?.list()?;
+        serde_json::to_string(&instances).map_err(|e| e.to_string())
+    })?;
+
+    let instances: Vec<Instance> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    info!("list_instances -> {} (cached)", instances.len());
     Ok(instances)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_instance(id: String) -> Result<Instance, String> {
     let instance = instance_store()?.get(&id)?;
     info!("get_instance -> {} ({})", instance.id, instance.name);
     Ok(instance)
 }
 
-#[tauri::command]
-pub fn create_instance(input: CreateInstanceInput) -> Result<Instance, String> {
-    let instance = instance_store()?.create(input)?;
+#[tauri::command(async)]
+pub fn create_instance(
+    input: CreateInstanceInput,
+    cache: State<CacheManager>,
+    installs: State<'_, InstallManager>,
+) -> Result<Instance, String> {
+    let store = instance_store()?;
+    let mut instance = store.create(input)?;
+    // The user's default memory applies to every new configuration.
+    let settings = data_root().map(|root| crate::users::load_user_settings(&root)).unwrap_or_default();
+    if let Some(mode) = settings.get("ramMode").and_then(|v| v.as_str()) {
+        let mut memory = instance.memory_settings.clone();
+        memory.mode = mode.to_string();
+        if let Some(mb) = settings.get("ramMb").and_then(|v| v.as_u64()) {
+            memory.memory_mb = mb as u32;
+        }
+        instance = store.update_settings(UpdateInstanceSettingsInput {
+            id: instance.id.clone(),
+            patch: crate::instances::UpdateSettingsPatch {
+                memory_settings: Some(memory),
+                ..Default::default()
+            },
+        })?;
+    }
+    if installs.is_ready(&instance) {
+        instance = store.set_status(&instance.id, crate::instances::InstanceStatus::Installed)?;
+    }
+    cache.invalidate_instances();
     info!("create_instance -> {} ({})", instance.id, instance.name);
     Ok(instance)
 }
 
-#[tauri::command]
-pub fn rename_instance(input: RenameInstanceInput) -> Result<Instance, String> {
+#[tauri::command(async)]
+pub fn rename_instance(input: RenameInstanceInput, cache: State<CacheManager>) -> Result<Instance, String> {
     let instance = instance_store()?.rename(input)?;
+    cache.invalidate_instances();
     info!("rename_instance -> {} ({})", instance.id, instance.name);
     Ok(instance)
 }
 
-#[tauri::command]
-pub fn duplicate_instance(input: DuplicateInstanceInput) -> Result<Instance, String> {
+#[tauri::command(async)]
+pub fn duplicate_instance(input: DuplicateInstanceInput, cache: State<CacheManager>) -> Result<Instance, String> {
     let instance = instance_store()?.duplicate(input)?;
+    cache.invalidate_instances();
     info!("duplicate_instance -> {} ({})", instance.id, instance.name);
     Ok(instance)
 }
 
-#[tauri::command]
-pub fn delete_instance(input: DeleteInstanceInput) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn delete_instance(input: DeleteInstanceInput, cache: State<CacheManager>) -> Result<(), String> {
     instance_store()?.delete(input)?;
+    cache.invalidate_instances();
     info!("delete_instance -> ok");
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_instance_settings(input: UpdateInstanceSettingsInput) -> Result<Instance, String> {
+#[tauri::command(async)]
+pub fn update_instance_settings(input: UpdateInstanceSettingsInput, cache: State<CacheManager>) -> Result<Instance, String> {
     let instance = instance_store()?.update_settings(input)?;
+    cache.invalidate_instances();
     info!("update_instance_settings -> {}", instance.id);
+    Ok(instance)
+}
+
+#[tauri::command(async)]
+pub fn set_active_instance(id: String, cache: State<CacheManager>) -> Result<Instance, String> {
+    let instance = instance_store()?.set_active(&id)?;
+    cache.invalidate_instances();
+    info!("set_active_instance -> {} ({})", instance.id, instance.name);
+    Ok(instance)
+}
+
+#[tauri::command(async)]
+pub fn clear_active_instance(cache: State<CacheManager>) -> Result<(), String> {
+    instance_store()?.clear_active()?;
+    cache.invalidate_instances();
+    info!("clear_active_instance -> ok");
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn get_active_instance() -> Result<Option<Instance>, String> {
+    let instance = instance_store()?.get_active()?;
+    match &instance {
+        Some(i) => info!("get_active_instance -> {} ({})", i.id, i.name),
+        None => info!("get_active_instance -> none"),
+    }
     Ok(instance)
 }
 
@@ -159,22 +223,28 @@ fn http_agent() -> Agent {
         .build()
 }
 
-#[tauri::command]
-pub fn detect_java(mc_version: String) -> Result<Vec<JavaInfo>, String> {
-    let required = java::required_java_major(&mc_version)?;
-    let java_dir = paths::java_dir()?;
-    let detected = java::detect_java(&java_dir, required);
-    info!("detect_java -> {} candidates", detected.len());
+#[tauri::command(async)]
+pub fn detect_java(mc_version: String, cache: State<CacheManager>) -> Result<Vec<JavaInfo>, String> {
+    let key = format!("java_detect_{}", mc_version);
+    let json = cache.get_java_info(&key, || {
+        let required = java::required_java_major(&mc_version)?;
+        let java_dir = paths::java_dir()?;
+        let detected = java::detect_java(&java_dir, required);
+        serde_json::to_string(&detected).map_err(|e| e.to_string())
+    })?;
+
+    let detected: Vec<JavaInfo> = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    info!("detect_java -> {} candidates (cached)", detected.len());
     Ok(detected)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn validate_java_path(path: String, mc_version: String) -> Result<JavaInfo, String> {
     let required = java::required_java_major(&mc_version)?;
     java::validate_java_path(&path, required)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn minecraft_versions() -> Result<Vec<String>, String> {
     let client = http_agent();
     let manifest = minecraft::fetch_version_manifest(&client)?;
@@ -188,7 +258,7 @@ pub fn minecraft_versions() -> Result<Vec<String>, String> {
     Ok(versions)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn minecraft_version_info(version: String) -> Result<Value, String> {
     let client = http_agent();
     let manifest = minecraft::fetch_version_manifest(&client)?;
@@ -203,7 +273,7 @@ pub fn minecraft_version_info(version: String) -> Result<Value, String> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_minecraft_install(
     instance_id: String,
     manager: State<'_, InstallManager>,
@@ -213,7 +283,7 @@ pub fn start_minecraft_install(
     Ok(job_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_status(
     job_id: String,
     manager: State<'_, InstallManager>,
@@ -221,7 +291,7 @@ pub fn install_status(
     Ok(manager.status(&job_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_status_for_instance(
     instance_id: String,
     manager: State<'_, InstallManager>,
@@ -229,12 +299,12 @@ pub fn install_status_for_instance(
     Ok(manager.status_for_instance(&instance_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_install(job_id: String, manager: State<'_, InstallManager>) -> Result<bool, String> {
     Ok(manager.cancel(&job_id))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn verify_instance(
     instance_id: String,
     manager: State<'_, InstallManager>,
@@ -242,7 +312,7 @@ pub fn verify_instance(
     manager.verify_instance(&instance_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn neoforge_versions() -> Result<Vec<String>, String> {
     let client = http_agent();
     let versions = crate::neoforge::list_versions(&client)?;
@@ -250,7 +320,7 @@ pub fn neoforge_versions() -> Result<Vec<String>, String> {
     Ok(versions)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_neoforge_install(
     instance_id: String,
     manager: State<'_, InstallManager>,
@@ -260,7 +330,7 @@ pub fn start_neoforge_install(
     Ok(job_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn fabric_loader_versions() -> Result<Vec<String>, String> {
     let client = http_agent();
     let versions = crate::fabric::list_loader_versions(&client)?;
@@ -268,7 +338,7 @@ pub fn fabric_loader_versions() -> Result<Vec<String>, String> {
     Ok(versions)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_fabric_install(
     instance_id: String,
     manager: State<'_, InstallManager>,
@@ -278,31 +348,31 @@ pub fn start_fabric_install(
     Ok(job_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_java_install(manager: State<'_, InstallManager>) -> Result<String, String> {
     let job_id = manager.start_java_install()?;
     info!("start_java_install -> job {job_id}");
     Ok(job_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn auth_status(auth: State<'_, AuthManager>) -> AuthStatus {
     auth.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn begin_microsoft_login(auth: State<'_, AuthManager>) -> Result<DevicePrompt, String> {
     let prompt = auth.begin_device_login()?;
     info!("begin_microsoft_login -> user_code {}", prompt.user_code);
     Ok(prompt)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_microsoft_login(auth: State<'_, AuthManager>) -> bool {
     auth.cancel_device_login()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn microsoft_logout(auth: State<'_, AuthManager>) -> Result<(), String> {
     auth.logout()?;
     info!("microsoft_logout -> ok");
@@ -312,7 +382,7 @@ pub fn microsoft_logout(auth: State<'_, AuthManager>) -> Result<(), String> {
 /// Opens the Microsoft sign-in page shown by the device-code flow. The URL is
 /// taken from the pending prompt stored in the backend, never from the
 /// frontend, and is restricted to official Microsoft domains.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_login_page(auth: State<'_, AuthManager>) -> Result<(), String> {
     let status = auth.status();
     let uri = status
@@ -327,7 +397,7 @@ pub fn open_login_page(auth: State<'_, AuthManager>) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
             .args(["/c", "start", "", &uri])
             .spawn()
             .map_err(|error| format!("failed to open browser: {error}"))?;
@@ -343,7 +413,7 @@ pub fn open_login_page(auth: State<'_, AuthManager>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_game(
     instance_id: String,
     world: Option<String>,
@@ -381,7 +451,7 @@ pub fn launch_game(
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn game_status(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -389,7 +459,7 @@ pub fn game_status(
     launches.status(&instance_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_game(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -399,7 +469,7 @@ pub fn stop_game(
     Ok(stopped)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_game_log(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -411,7 +481,7 @@ pub fn open_game_log(
     let path_string = path.display().to_string();
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
             .args(["/c", "start", "", &path_string])
             .spawn()
             .map_err(|error| format!("failed to open log: {error}"))?;
@@ -427,7 +497,7 @@ pub fn open_game_log(
     Ok(path_string)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn game_diagnostics(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -460,7 +530,7 @@ fn open_path_in_explorer(path: &std::path::Path) -> Result<(), String> {
 }
 
 /// Opens the instance's isolated game directory in the system file manager.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_instance_folder(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -479,7 +549,7 @@ pub fn open_instance_folder(
 // Modrinth catalog
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn modrinth_search(
     query: String,
     minecraft_version: String,
@@ -502,13 +572,13 @@ pub fn modrinth_search(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn modrinth_project(id: String) -> Result<crate::modrinth::ModrinthProject, String> {
     let client = http_agent();
     crate::modrinth::get_project(&client, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn modrinth_project_versions(
     project_id: String,
     minecraft_version: String,
@@ -518,7 +588,7 @@ pub fn modrinth_project_versions(
     crate::modrinth::project_versions(&client, &project_id, &minecraft_version, &loader)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_mod_install(
     instance_id: String,
     project_id: String,
@@ -527,6 +597,17 @@ pub fn start_mod_install(
 ) -> Result<String, String> {
     let job_id = manager.start_mod_install(&instance_id, &project_id, &version_id)?;
     info!("start_mod_install -> job {job_id} for {instance_id}");
+    Ok(job_id)
+}
+
+#[tauri::command(async)]
+pub fn start_bulk_mod_install(
+    instance_id: String,
+    mods: Vec<(String, String)>, // (project_id, version_id)
+    manager: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let job_id = manager.start_bulk_mod_install(&instance_id, &mods)?;
+    info!("start_bulk_mod_install -> job {job_id} for {instance_id} with {} mods", mods.len());
     Ok(job_id)
 }
 
@@ -541,7 +622,7 @@ fn data_root() -> Result<std::path::PathBuf, String> {
     crate::users::active_user_root()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_instance_mods(instance_id: String) -> Result<Vec<InstalledMod>, String> {
     let root = data_root()?;
     let store = instance_store()?;
@@ -551,7 +632,7 @@ pub fn list_instance_mods(instance_id: String) -> Result<Vec<InstalledMod>, Stri
     Ok(mods)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_mod_enabled(
     instance_id: String,
     file_name: String,
@@ -563,7 +644,7 @@ pub fn set_mod_enabled(
     mods::set_mod_enabled(&root, &instance, &file_name, enabled)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_mod(
     instance_id: String,
     file_name: String,
@@ -576,7 +657,7 @@ pub fn delete_mod(
 }
 
 /// Opens the instance's mods folder in the system file manager.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_mods_folder(instance_id: String) -> Result<String, String> {
     let root = data_root()?;
     let store = instance_store()?;
@@ -604,6 +685,8 @@ pub struct CreateModpackInput {
     pub minecraft_version: String,
     pub loader_type: crate::instances::LoaderType,
     pub loader_version: Option<String>,
+    #[serde(default)]
+    pub category: crate::modpacks::ModpackCategory,
 }
 
 #[derive(serde::Deserialize)]
@@ -634,19 +717,19 @@ pub struct CreateInstanceFromModpackInput {
     pub name: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_modpacks() -> Result<Vec<modpacks::ModpackSummary>, String> {
     let packs = modpacks::list_modpacks(&data_root()?)?;
     info!("list_modpacks -> {} packs", packs.len());
     Ok(packs)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_modpack(id: String) -> Result<Modpack, String> {
     modpacks::get_modpack(&data_root()?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_modpack(input: CreateModpackInput) -> Result<Modpack, String> {
     let pack = modpacks::create_modpack(
         &data_root()?,
@@ -655,35 +738,36 @@ pub fn create_modpack(input: CreateModpackInput) -> Result<Modpack, String> {
         &input.minecraft_version,
         input.loader_type,
         input.loader_version,
+        input.category,
     )?;
     info!("create_modpack -> {} ({})", pack.id, pack.name);
     Ok(pack)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_modpack(input: RenameModpackInput) -> Result<Modpack, String> {
     modpacks::rename_modpack(&data_root()?, &input.id, &input.name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_modpack(id: String) -> Result<(), String> {
     modpacks::delete_modpack(&data_root()?, &id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn add_modpack_mod(input: ModpackModInput) -> Result<Modpack, String> {
     let client = http_agent();
     modpacks::add_modrinth_version(&client, &data_root()?, &input.modpack_id, &input.version_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_modpack_file(input: ModpackFileInput) -> Result<Modpack, String> {
     modpacks::remove_modpack_file(&data_root()?, &input.modpack_id, &input.path)
 }
 
 /// Imports an `.mrpack` (or plain zip with `modrinth.index.json`) into the
 /// modpack store. Returns the created modpack.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_modpack(path: String) -> Result<Modpack, String> {
     let pack = modpacks::import_mrpack(&data_root()?, std::path::Path::new(&path))?;
     info!("import_modpack -> {} ({}) from {}", pack.id, pack.name, path);
@@ -692,7 +776,7 @@ pub fn import_modpack(path: String) -> Result<Modpack, String> {
 
 /// Exports a modpack to `dest` (usually picked via the save dialog). When
 /// `dest` is empty the file lands in `data/modpacks/exports/<name>.mrpack`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_modpack(id: String, dest: Option<String>) -> Result<String, String> {
     let root = data_root()?;
     let pack = modpacks::get_modpack(&root, &id)?;
@@ -710,7 +794,7 @@ pub fn export_modpack(id: String, dest: Option<String>) -> Result<String, String
     Ok(target.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn install_modpack(
     instance_id: String,
     modpack_id: String,
@@ -724,7 +808,7 @@ pub fn install_modpack(
 /// Creates a new Minecraft Original profile pre-configured with the modpack's
 /// Minecraft version and loader. Installing the game and the pack are
 /// separate explicit steps afterwards.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_instance_from_modpack(
     input: CreateInstanceFromModpackInput,
 ) -> Result<Instance, String> {
@@ -745,7 +829,7 @@ pub fn create_instance_from_modpack(
 }
 
 /// Opens the newest crash report for the instance, if one exists.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_crash_report(
     instance_id: String,
     launches: State<'_, LaunchManager>,
@@ -756,7 +840,7 @@ pub fn open_crash_report(
     let path_string = path.display().to_string();
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
             .args(["/c", "start", "", &path_string])
             .spawn()
             .map_err(|error| format!("failed to open crash report: {error}"))?;
@@ -776,19 +860,19 @@ pub fn open_crash_report(
 // NextCraft Engine worlds + guest profile (Stage L9)
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn engine_status() -> crate::engine::EngineStatus {
     crate::engine::engine_status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_engine_worlds() -> Result<Vec<crate::engine::EngineWorldInfo>, String> {
     let worlds = crate::engine::list_worlds()?;
     info!("list_engine_worlds -> {} worlds", worlds.len());
     Ok(worlds)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_engine_world(
     input: crate::engine::CreateEngineWorldInput,
 ) -> Result<crate::engine::EngineWorldInfo, String> {
@@ -797,14 +881,14 @@ pub fn create_engine_world(
     Ok(world)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_engine_world(name: String, confirm_name: String) -> Result<(), String> {
     crate::engine::delete_world(&name, &confirm_name)?;
     info!("delete_engine_world -> {}", name);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn launch_engine_world(
     world: String,
     render_distance: Option<u32>,
@@ -816,7 +900,7 @@ pub fn launch_engine_world(
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn engine_game_status(
     world: String,
     manager: State<'_, crate::engine::EngineManager>,
@@ -824,7 +908,7 @@ pub fn engine_game_status(
     manager.status(&world)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_engine_game(
     world: String,
     manager: State<'_, crate::engine::EngineManager>,
@@ -834,12 +918,12 @@ pub fn stop_engine_game(
     Ok(stopped)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn guest_profile() -> crate::guest::GuestProfile {
     crate::guest::get_profile()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_guest_name(name: String) -> Result<crate::guest::GuestProfile, String> {
     let profile = crate::guest::set_name(&name)?;
     info!("set_guest_name -> {}", profile.name);
@@ -847,7 +931,7 @@ pub fn set_guest_name(name: String) -> Result<crate::guest::GuestProfile, String
 }
 
 /// Opens the engine log file for a world in the system file manager.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_engine_log(world: String) -> Result<String, String> {
     let name = crate::engine::sanitize_world_name(&world)?;
     // Log path is only known while the process is tracked; fall back to the
@@ -870,7 +954,7 @@ pub fn open_engine_log(world: String) -> Result<String, String> {
     let path_string = path.display().to_string();
     #[cfg(windows)]
     {
-        std::process::Command::new("cmd")
+        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
             .args(["/c", "start", "", &path_string])
             .spawn()
             .map_err(|error| format!("failed to open log: {error}"))?;
@@ -890,7 +974,7 @@ pub fn open_engine_log(world: String) -> Result<String, String> {
 // Stage L15 — worlds, backups, statistics
 // ---------------------------------------------------------------------------
 
-use crate::{backups, sessions, worlds};
+use crate::{backups, sessions};
 
 fn world_in_use(launches: &LaunchManager, instance_id: &str) -> bool {
     launches
@@ -899,17 +983,17 @@ fn world_in_use(launches: &LaunchManager, instance_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_worlds(instance_id: Option<String>) -> Result<Vec<worlds::WorldInfo>, String> {
     worlds::list_worlds(&data_root()?, instance_id.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn world_cover(instance_id: String, world: String) -> Result<Option<String>, String> {
     worlds::world_cover(&data_root()?, &instance_id, &world)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_world(
     instance_id: String,
     world: String,
@@ -918,7 +1002,7 @@ pub fn rename_world(
     worlds::rename_world_display(&data_root()?, &instance_id, &world, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn world_backups(
     instance_id: String,
     world: String,
@@ -926,7 +1010,7 @@ pub fn world_backups(
     backups::list_backups(&data_root()?, &instance_id, &world)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_world(
     instance_id: String,
     world: String,
@@ -938,7 +1022,7 @@ pub fn backup_world(
     backups::create_backup(&data_root()?, &instance_id, &world)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restore_world_backup(
     instance_id: String,
     world: String,
@@ -951,7 +1035,7 @@ pub fn restore_world_backup(
     backups::restore_backup(&data_root()?, &instance_id, &world, &file_name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_world_backup(
     instance_id: String,
     world: String,
@@ -962,7 +1046,7 @@ pub fn delete_world_backup(
 
 /// Deletes a world. A verified ZIP backup is created first (mandatory —
 /// deletion fails if the backup cannot be created).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_world(
     instance_id: String,
     world: String,
@@ -975,14 +1059,104 @@ pub fn delete_world(
     backup.ok_or_else(|| "backup was not created".to_string())
 }
 
+#[tauri::command(async)]
+pub fn create_world(input: CreateWorldInput) -> Result<worlds::WorldInfo, String> {
+    let world = worlds::create_world(&data_root()?, input)?;
+    info!("create_world -> {} in instance {}", world.world, world.instance_id);
+    Ok(world)
+}
+
+/// Imports a world (`kind` = "world") or the folders of a modpack
+/// (`kind` = "pack") from a folder or zip into the configuration.
+#[tauri::command(async)]
+pub fn import_into_instance(
+    instance_id: String,
+    path: String,
+    kind: String,
+) -> Result<crate::importer::ImportReport, String> {
+    let root = data_root()?;
+    let source = std::path::Path::new(&path);
+    let report = match kind.as_str() {
+        "world" => crate::importer::import_world(&root, &instance_id, source)?,
+        "pack" => crate::importer::import_pack(&root, &instance_id, source)?,
+        _ => return Err("unknown import kind".to_string()),
+    };
+    info!("import_into_instance -> {kind} '{}' ({} files) into {instance_id}", report.name, report.files);
+    Ok(report)
+}
+
+/// Opens a Modrinth page in the browser; links inside the app window do
+/// nothing on their own.
+/// Custom UI click sound: `click.<ext>` inside `<data>/sounds/` or
+/// `<exe_dir>/sounds/`. Returns a data URL, `None` when absent — the
+/// frontend then falls back to the built-in click.
 #[tauri::command]
+pub fn click_sound() -> Option<String> {
+    const FILES: [(&str, &str); 4] = [
+        ("mp3", "audio/mpeg"),
+        ("wav", "audio/wav"),
+        ("ogg", "audio/ogg"),
+        ("m4a", "audio/mp4"),
+    ];
+    let mut dirs = Vec::new();
+    if let Ok(root) = crate::paths::data_root() {
+        dirs.push(root.join("sounds"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("sounds"));
+        }
+    }
+    for dir in dirs {
+        for (ext, mime) in FILES {
+            let file = dir.join(format!("click.{ext}"));
+            if file.is_file() {
+                if let Ok(bytes) = std::fs::read(&file) {
+                    if !bytes.is_empty() && bytes.len() <= 4 * 1024 * 1024 {
+                        return Some(format!(
+                            "data:{mime};base64,{}",
+                            crate::worlds::base64_encode(&bytes)
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command(async)]
+pub fn open_url(url: String) -> Result<(), String> {
+    let safe = url.starts_with("https://modrinth.com/")
+        && url.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c));
+    if !safe {
+        return Err("эту ссылку открыть нельзя".to_string());
+    }
+    #[cfg(windows)]
+    {
+        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
+            .args(["/c", "start", "", &url])
+            .spawn()
+            .map_err(|error| format!("failed to open browser: {error}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|error| format!("failed to open browser: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn open_world_folder(instance_id: String, world: String) -> Result<String, String> {
     let dir = worlds::world_dir_for(&data_root()?, &instance_id, &world)?;
     open_path_in_explorer(&dir)?;
     Ok(dir.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn game_stats() -> Result<sessions::GameStats, String> {
     sessions::collect_stats(&data_root()?)
 }
@@ -1000,7 +1174,7 @@ pub struct DataUsage {
 }
 
 /// Real on-disk usage of the portable data directory, per top-level folder.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn data_usage() -> Result<DataUsage, String> {
     let root = data_root()?;
     let mut entries = Vec::new();
@@ -1034,22 +1208,22 @@ pub fn data_usage() -> Result<DataUsage, String> {
 // Stage L16 — local users, system info
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_local_users() -> Result<Vec<crate::users::UserInfo>, String> {
     crate::users::list_users()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn needs_user_setup() -> Result<bool, String> {
     crate::users::needs_setup()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn current_local_user() -> Result<Option<crate::users::UserInfo>, String> {
     crate::users::current_user()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
     let info = crate::users::create_user(&username, &password)?;
     // First account becomes the active session automatically.
@@ -1060,35 +1234,35 @@ pub fn create_local_user(username: String, password: String) -> Result<crate::us
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn login_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
     let info = crate::users::login(&username, &password)?;
     info!("login_local_user -> {}", info.username);
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn login_as_guest() -> Result<crate::users::UserInfo, String> {
     let info = crate::users::login_guest()?;
     info!("login_as_guest");
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn logout_local_user() -> Result<(), String> {
     crate::users::logout()?;
     info!("logout_local_user");
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn switch_local_user(user_id: String) -> Result<crate::users::UserInfo, String> {
     let info = crate::users::switch_user(&user_id)?;
     info!("switch_local_user -> {}", info.username);
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn change_local_password(
     user_id: String,
     current_password: String,
@@ -1097,19 +1271,239 @@ pub fn change_local_password(
     crate::users::change_password(&user_id, &current_password, &new_password)
 }
 
+#[tauri::command(async)]
+pub fn rename_local_user(
+    user_id: String,
+    password: String,
+    new_username: String,
+) -> Result<crate::users::UserInfo, String> {
+    crate::users::rename_user(&user_id, &password, &new_username)
+}
+
+fn packs_dir(
+    instance_id: &str,
+    kind: &str,
+    launches: &LaunchManager,
+) -> Result<std::path::PathBuf, String> {
+    if !["resourcepacks", "shaderpacks"].contains(&kind) {
+        return Err("неизвестный тип набора".to_string());
+    }
+    let dir = launches.game_dir_path(instance_id)?.join(kind);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+#[tauri::command(async)]
+pub fn list_resource_packs(
+    instance_id: String,
+    kind: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<Vec<String>, String> {
+    let dir = packs_dir(&instance_id, &kind, &launches)?;
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("read {}: {e}", dir.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+#[tauri::command(async)]
+pub async fn search_resource_packs(
+    kind: String,
+    query: String,
+    minecraft_version: Option<String>,
+) -> Result<crate::modrinth::ModrinthSearchResult, String> {
+    let query = crate::modrinth::CatalogQuery {
+        project_type: if kind == "shaderpacks" { "shader" } else { "resourcepack" },
+        query,
+        minecraft_version,
+        loader: None,
+        category: None,
+        sort: "downloads".to_string(),
+        limit: 30,
+        offset: 0,
+    };
+    crate::modrinth::catalog_search(&crate::extras::agent(30), &query)
+}
+
+#[tauri::command(async)]
+pub async fn install_resource_pack(
+    instance_id: String,
+    project_id: String,
+    kind: String,
+    launches: State<'_, LaunchManager>,
+    installs: State<'_, InstallManager>,
+) -> Result<String, String> {
+    let dir = packs_dir(&instance_id, &kind, &launches)?;
+    let instance = instance_store()?.get(&instance_id)?;
+    let mc_version = instance.minecraft_version.clone().ok_or("instance has no minecraft_version")?;
+    let agent = crate::extras::agent(300);
+    if kind != "shaderpacks" {
+        // Resource packs use the pseudo-loader "minecraft" on Modrinth.
+        return crate::extras::install_pack(&agent, &dir, &project_id, &mc_version, "minecraft");
+    }
+    let loader = instance
+        .loader_type
+        .and_then(crate::modrinth::loader_slug)
+        .ok_or("шейдерам нужна сборка на NeoForge или Fabric")?;
+    let file = crate::extras::install_pack(&agent, &dir, &project_id, &mc_version, "iris")?;
+    // Shaders are drawn by the Iris mod: add it when the build lacks it.
+    let iris = crate::modrinth::get_project(&agent, "iris")?.id;
+    let mods_dir = mods::mods_dir(&data_root()?, &instance)?;
+    if !crate::extras::installed_projects(&agent, &mods_dir)?.contains_key(&iris) {
+        let version = crate::modrinth::latest_compatible_version(&agent, &iris, &mc_version, loader)?
+            .ok_or_else(|| format!("нет Iris под Minecraft {mc_version}"))?;
+        installs.start_mod_install(&instance_id, &iris, &version.id)?;
+    }
+    Ok(file)
+}
+
+/// Downloads required libraries that installed mods are missing.
+#[tauri::command(async)]
+pub async fn repair_mods(instance_id: String) -> Result<Vec<String>, String> {
+    let root = data_root()?;
+    let instance = instance_store()?.get(&instance_id)?;
+    let loader = instance.loader_type.and_then(crate::modrinth::loader_slug);
+    let (Some(loader), Some(mc_version)) = (loader, instance.minecraft_version.clone()) else {
+        return Ok(Vec::new());
+    };
+    let dir = mods::mods_dir(&root, &instance)?;
+    let local_ids: Vec<String> = mods::list_mods(&root, &instance)?
+        .into_iter()
+        .filter(|m| m.enabled)
+        .filter_map(|m| m.mod_id)
+        .collect();
+    let added = crate::extras::repair_dependencies(
+        &crate::extras::agent(120),
+        &dir,
+        &mc_version,
+        loader,
+        &local_ids,
+    )?;
+    mods::record_installed(&root, &instance.id, &added)?;
+    info!("repair_mods -> {} added for {}", added.len(), instance.id);
+    Ok(added.into_iter().map(|(file, _, _)| file).collect())
+}
+
+/// Enabled mods of a configuration: folder, mod ids and titles by file name.
+fn installed_mod_context(
+    instance_id: &str,
+) -> Result<(std::path::PathBuf, Vec<String>, std::collections::HashMap<String, String>), String> {
+    let root = data_root()?;
+    let instance = instance_store()?.get(instance_id)?;
+    let list = mods::list_mods(&root, &instance)?;
+    let ids = list.iter().filter(|m| m.enabled).filter_map(|m| m.mod_id.clone()).collect();
+    let titles = list.into_iter().map(|m| (m.file_name, m.title)).collect();
+    Ok((mods::mods_dir(&root, &instance)?, ids, titles))
+}
+
+/// Why installing this version may break the configuration; empty when no
+/// known conflict exists.
+#[tauri::command(async)]
+pub async fn check_mod_conflicts(
+    instance_id: String,
+    project_id: String,
+    version_id: String,
+) -> Result<Vec<String>, String> {
+    let (dir, ids, titles) = installed_mod_context(&instance_id)?;
+    let agent = crate::extras::agent(60);
+    let version = crate::modrinth::get_version(&agent, &version_id)?;
+    crate::extras::find_conflicts(&agent, &dir, &project_id, &version, &ids, &titles)
+}
+
+#[tauri::command(async)]
+pub async fn installed_mod_categories(
+    instance_id: String,
+) -> Result<std::collections::HashMap<String, Vec<String>>, String> {
+    let (dir, _, _) = installed_mod_context(&instance_id)?;
+    crate::extras::installed_categories(&crate::extras::agent(60), &dir)
+}
+
+/// State of one Modrinth project in a configuration, `None` when absent.
 #[tauri::command]
+pub async fn installed_mod(
+    instance_id: String,
+    project_id: String,
+    slug: String,
+) -> Result<Option<crate::extras::InstalledState>, String> {
+    let root = data_root()?;
+    let instance = instance_store()?.get(&instance_id)?;
+    let local: Vec<(String, bool)> = mods::list_mods(&root, &instance)?
+        .into_iter()
+        .filter_map(|m| Some((m.mod_id?, m.enabled)))
+        .collect();
+    let dir = mods::mods_dir(&root, &instance)?;
+    Ok(crate::extras::find_installed(&crate::extras::agent(30), &dir, &project_id, &slug, &local))
+}
+
+#[tauri::command(async)]
+pub fn set_player_skin(png: Vec<u8>) -> Result<(), String> {
+    if png.len() > 100_000 || !png.starts_with(b"\x89PNG") {
+        return Err("скин должен быть PNG-файлом".to_string());
+    }
+    let path = crate::extras::skin_path(&data_root()?);
+    std::fs::write(&path, png).map_err(|e| format!("write skin: {e}"))
+}
+
+#[tauri::command(async)]
+pub fn add_resource_pack(
+    instance_id: String,
+    source: String,
+    kind: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<(), String> {
+    let source = std::path::PathBuf::from(source);
+    let is_zip = source.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+    let name = source.file_name().filter(|_| is_zip && source.is_file());
+    let name = name.ok_or_else(|| "ресурспак должен быть .zip файлом".to_string())?;
+    let target = packs_dir(&instance_id, &kind, &launches)?.join(name);
+    if target.exists() {
+        return Err("такой ресурспак уже добавлен".to_string());
+    }
+    std::fs::copy(&source, &target).map_err(|e| format!("copy resource pack: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn delete_resource_pack(
+    instance_id: String,
+    file_name: String,
+    kind: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<(), String> {
+    if std::path::Path::new(&file_name).file_name().and_then(|n| n.to_str()) != Some(&file_name) {
+        return Err("некорректное имя файла".to_string());
+    }
+    let path = packs_dir(&instance_id, &kind, &launches)?.join(&file_name);
+    if !path.is_file() {
+        return Err("это не файл — удалите папку вручную".to_string());
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("delete resource pack: {e}"))
+}
+
+#[tauri::command(async)]
+pub fn open_resource_packs_folder(
+    instance_id: String,
+    kind: String,
+    launches: State<'_, LaunchManager>,
+) -> Result<(), String> {
+    open_path_in_explorer(&packs_dir(&instance_id, &kind, &launches)?)
+}
+
+#[tauri::command(async)]
 pub fn delete_local_user(user_id: String, confirm_username: String) -> Result<(), String> {
     crate::users::delete_user(&user_id, &confirm_username)?;
     info!("delete_local_user -> {}", user_id);
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn system_info() -> crate::system::SystemInfo {
     crate::system::detect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recommended_memory_mb() -> u32 {
     crate::system::recommended_memory_mb(&crate::system::detect())
 }
@@ -1118,7 +1512,7 @@ pub fn recommended_memory_mb() -> u32 {
 // Stage L16 — mod catalog (standalone), install preview, diagnostics
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mod_catalog_search(
     query: String,
     minecraft_version: Option<String>,
@@ -1132,6 +1526,7 @@ pub fn mod_catalog_search(
     let result = crate::modrinth::catalog_search(
         &client,
         &crate::modrinth::CatalogQuery {
+            project_type: "mod",
             query,
             minecraft_version,
             loader,
@@ -1145,7 +1540,7 @@ pub fn mod_catalog_search(
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn modrinth_project_versions_all(
     project_id: String,
 ) -> Result<Vec<crate::modrinth::ModrinthVersion>, String> {
@@ -1155,7 +1550,7 @@ pub fn modrinth_project_versions_all(
 
 /// Resolves what `start_mod_install` would download (root + dependencies)
 /// without downloading anything — used by the install confirmation dialog.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mod_install_preview(
     instance_id: String,
     project_id: String,
@@ -1180,14 +1575,14 @@ pub fn mod_install_preview(
     crate::mods::resolve_install(&client, &version, &project_id, &version.name, &mc_version, loader_slug)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn run_system_diagnostics() -> crate::diagnostics::DiagnosticsReport {
     let data = paths::data_root().unwrap_or_default();
     let user = crate::users::active_user_root().ok();
     crate::diagnostics::system_checks(&data, user.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn check_world(instance_id: String, world: String) -> Result<crate::diagnostics::DiagnosticsReport, String> {
     let dir = worlds::world_dir_for(&data_root()?, &instance_id, &world)?;
     Ok(crate::diagnostics::world_checks(&dir))
@@ -1195,7 +1590,7 @@ pub fn check_world(instance_id: String, world: String) -> Result<crate::diagnost
 
 /// Saves a diagnostics report as JSON under `data/diagnostics/` and returns
 /// the file path. Used by the "Сохранить отчёт" button.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_diagnostics_report(report: serde_json::Value) -> Result<String, String> {
     let root = data_root()?;
     let dir = root.join("diagnostics");
@@ -1208,13 +1603,13 @@ pub fn save_diagnostics_report(report: serde_json::Value) -> Result<String, Stri
     Ok(path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_user_settings() -> Result<serde_json::Value, String> {
     let root = crate::users::active_user_root()?;
     Ok(crate::users::load_user_settings(&root))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_user_settings(settings: serde_json::Value) -> Result<serde_json::Value, String> {
     let root = crate::users::active_user_root()?;
     crate::users::save_user_settings(&root, &settings)?;
@@ -1222,10 +1617,30 @@ pub fn set_user_settings(settings: serde_json::Value) -> Result<serde_json::Valu
 }
 
 // ---------------------------------------------------------------------------
+// Активная версия Minecraft и инстанс для установки модов
+// ---------------------------------------------------------------------------
+
+#[tauri::command(async)]
+pub fn set_active_minecraft_version(version: String) -> Result<(), String> {
+    let root = crate::users::active_user_root()?;
+    let mut settings = crate::users::load_user_settings(&root);
+    settings["active_minecraft_version"] = serde_json::json!(version);
+    crate::users::save_user_settings(&root, &settings)?;
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn get_active_minecraft_version() -> Result<Option<String>, String> {
+    let root = crate::users::active_user_root()?;
+    let settings = crate::users::load_user_settings(&root);
+    Ok(settings["active_minecraft_version"].as_str().map(|s| s.to_string()))
+}
+
+// ---------------------------------------------------------------------------
 // Stage L19 — System Health Center + launcher logs
 // ---------------------------------------------------------------------------
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn start_health_check(
     manager: tauri::State<'_, crate::health::HealthManager>,
 ) -> Result<(), String> {
@@ -1233,33 +1648,33 @@ pub fn start_health_check(
     manager.start(root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn health_status(
     manager: tauri::State<'_, crate::health::HealthManager>,
 ) -> crate::health::HealthStatus {
     manager.status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cancel_health_check(
     manager: tauri::State<'_, crate::health::HealthManager>,
 ) -> bool {
     manager.cancel()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_health_reports() -> Vec<crate::health::HealthReportSummary> {
     let root = paths::data_root().unwrap_or_default();
     crate::health::list_reports(&root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_health_report(file: String) -> Result<serde_json::Value, String> {
     let root = paths::data_root()?;
     crate::health::read_report(&root, &file)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_log_files(
     logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
 ) -> Vec<crate::logging::LogFileInfo> {
@@ -1268,7 +1683,7 @@ pub fn list_log_files(
         .unwrap_or_default()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_launcher_log(
     file: String,
     level: Option<String>,
@@ -1290,7 +1705,7 @@ pub fn read_launcher_log(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_launcher_logs(
     logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
 ) -> Result<String, String> {
@@ -1299,7 +1714,7 @@ pub fn export_launcher_logs(
     Ok(path.display().to_string())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn frontend_log_event(
     level: String,
     component: Option<String>,
@@ -1318,7 +1733,7 @@ pub fn frontend_log_event(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_logs_folder(
     logs: tauri::State<'_, Option<std::sync::Arc<crate::logging::LogManager>>>,
 ) -> Result<(), String> {

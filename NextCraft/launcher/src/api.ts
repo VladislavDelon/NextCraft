@@ -4,6 +4,8 @@ import type {
   AuthStatus,
   CreateEngineWorldInput,
   CreateInstanceInput,
+  CreateModpackInput,
+  CreateWorldInput,
   DataDirInfo,
   DataUsage,
   DiagnosticsReport,
@@ -83,6 +85,18 @@ export function deleteInstance(input: DeleteInstanceInput): Promise<void> {
 
 export function updateInstanceSettings(input: UpdateInstanceSettingsInput): Promise<Instance> {
   return invoke<Instance>('update_instance_settings', { input });
+}
+
+export function setActiveInstance(id: string): Promise<Instance> {
+  return invoke<Instance>('set_active_instance', { id });
+}
+
+export function clearActiveInstance(): Promise<void> {
+  return invoke<void>('clear_active_instance');
+}
+
+export function getActiveInstance(): Promise<Instance | null> {
+  return invoke<Instance | null>('get_active_instance');
 }
 
 export function detectJava(mcVersion: string): Promise<JavaInfo[]> {
@@ -170,7 +184,10 @@ export function openLoginPage(): Promise<void> {
 }
 
 export function launchGame(instanceId: string, world?: string | null): Promise<LaunchInfo> {
-  return invoke<LaunchInfo>('launch_game', { instanceId, world: world ?? null });
+  // Missing libraries would crash the game; offline launches skip the check.
+  return repairMods(instanceId)
+    .catch(() => [])
+    .then(() => invoke<LaunchInfo>('launch_game', { instanceId, world: world ?? null }));
 }
 
 export function gameStatus(instanceId: string): Promise<GameStatus | null> {
@@ -271,13 +288,7 @@ export function getModpack(id: string): Promise<Modpack> {
   return invoke<Modpack>('get_modpack', { id });
 }
 
-export function createModpack(input: {
-  name: string;
-  description: string;
-  minecraftVersion: string;
-  loaderType: 'vanilla' | 'neoforge' | 'fabric';
-  loaderVersion: string | null;
-}): Promise<Modpack> {
+export function createModpack(input: CreateModpackInput): Promise<Modpack> {
   return invoke<Modpack>('create_modpack', { input });
 }
 
@@ -411,6 +422,10 @@ export function deleteWorld(instanceId: string, world: string): Promise<WorldBac
   return invoke<WorldBackup>('delete_world', { instanceId, world });
 }
 
+export function createWorld(input: CreateWorldInput): Promise<WorldInfo> {
+  return invoke<WorldInfo>('create_world', { input });
+}
+
 export function openWorldFolder(instanceId: string, world: string): Promise<string> {
   return invoke<string>('open_world_folder', { instanceId, world });
 }
@@ -511,6 +526,16 @@ export function modInstallPreview(
   return invoke<ResolvedInstall>('mod_install_preview', { instanceId, projectId, versionId });
 }
 
+export function startBulkModInstall(
+  instanceId: string,
+  mods: { projectId: string; versionId: string }[],
+): Promise<string> {
+  return invoke<string>('start_bulk_mod_install', {
+    instanceId,
+    mods: mods.map((m) => [m.projectId, m.versionId]),
+  });
+}
+
 export function runSystemDiagnostics(): Promise<DiagnosticsReport> {
   return invoke<DiagnosticsReport>('run_system_diagnostics');
 }
@@ -529,6 +554,15 @@ export function getUserSettings(): Promise<Record<string, unknown>> {
 
 export function setUserSettings(settings: Record<string, unknown>): Promise<Record<string, unknown>> {
   return invoke<Record<string, unknown>>('set_user_settings', { settings });
+}
+
+// Активная версия Minecraft и инстанс для установки модов
+export function setActiveMinecraftVersion(version: string): Promise<void> {
+  return invoke<void>('set_active_minecraft_version', { version });
+}
+
+export function getActiveMinecraftVersion(): Promise<string | null> {
+  return invoke<string | null>('get_active_minecraft_version');
 }
 
 // ---------------------------------------------------------------------------
@@ -593,4 +627,77 @@ export function frontendLogEvent(
 
 export function openLogsFolder(): Promise<void> {
   return invoke<void>('open_logs_folder');
+}
+
+export function renameLocalUser(userId: string, password: string, newUsername: string): Promise<UserInfo> {
+  return invoke<UserInfo>('rename_local_user', { userId, password, newUsername });
+}
+
+export function listResourcePacks(kind: PackKind, instanceId: string): Promise<string[]> {
+  return invoke<string[]>('list_resource_packs', { kind, instanceId });
+}
+
+export function addResourcePack(kind: PackKind, instanceId: string, source: string): Promise<void> {
+  return invoke<void>('add_resource_pack', { kind, instanceId, source });
+}
+
+export function deleteResourcePack(kind: PackKind, instanceId: string, fileName: string): Promise<void> {
+  return invoke<void>('delete_resource_pack', { kind, instanceId, fileName });
+}
+
+export function openResourcePacksFolder(kind: PackKind, instanceId: string): Promise<void> {
+  return invoke<void>('open_resource_packs_folder', { kind, instanceId });
+}
+
+export function repairMods(instanceId: string): Promise<string[]> {
+  return invoke<string[]>('repair_mods', { instanceId });
+}
+
+export function searchResourcePacks(kind: PackKind, query: string, minecraftVersion: string | null): Promise<ModrinthSearchResult> {
+  return invoke<ModrinthSearchResult>('search_resource_packs', { kind, query, minecraftVersion });
+}
+
+export function installResourcePack(kind: PackKind, instanceId: string, projectId: string): Promise<string> {
+  return invoke<string>('install_resource_pack', { kind, instanceId, projectId });
+}
+
+export function setPlayerSkin(png: number[]): Promise<void> {
+  return invoke<void>('set_player_skin', { png });
+}
+
+export function checkModConflicts(instanceId: string, projectId: string, versionId: string): Promise<string[]> {
+  return invoke<string[]>('check_mod_conflicts', { instanceId, projectId, versionId });
+}
+
+export function installedModCategories(instanceId: string): Promise<Record<string, string[]>> {
+  return invoke<Record<string, string[]>>('installed_mod_categories', { instanceId });
+}
+
+export type PackKind = 'resourcepacks' | 'shaderpacks';
+
+export interface InstalledState {
+  versionId: string | null;
+  enabled: boolean;
+}
+
+export function installedMod(instanceId: string, projectId: string, slug: string): Promise<InstalledState | null> {
+  return invoke<InstalledState | null>('installed_mod', { instanceId, projectId, slug });
+}
+
+export interface ImportReport {
+  name: string;
+  files: number;
+}
+
+export function importIntoInstance(instanceId: string, path: string, kind: 'world' | 'pack'): Promise<ImportReport> {
+  return invoke<ImportReport>('import_into_instance', { instanceId, path, kind });
+}
+
+export function openUrl(url: string): Promise<void> {
+  return invoke<void>('open_url', { url });
+}
+
+/** Custom click sound file, or null when the launcher has none. */
+export function clickSound(): Promise<string | null> {
+  return invoke<string | null>('click_sound');
 }

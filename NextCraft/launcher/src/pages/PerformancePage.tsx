@@ -61,7 +61,9 @@ export default function PerformancePage() {
     setSavingGlobal(true);
     setError(null);
     try {
-      const next = { ...settings, ramMode, ramMb: ramMode === 'manual' ? ramMb : recommended ?? ramMb };
+      // Re-read: other cards on this tab save into the same settings file.
+      const current = await api.getUserSettings();
+      const next = { ...current, ramMode, ramMb: ramMode === 'manual' ? ramMb : recommended ?? ramMb };
       const saved = await api.setUserSettings(next);
       setSettings(saved);
       toastOk('Настройки памяти сохранены');
@@ -126,7 +128,7 @@ export default function PerformancePage() {
           <div className="stat-grid">
             <div className="stat-card">
               <div className="stat-card__label">Операционная система</div>
-              <div className="stat-card__value" style={{ fontSize: '1rem' }}>
+              <div className="stat-card__value" style={{ fontSize: '1.0625rem' }}>
                 {sys ? `${sys.os} ${sys.osVersion}` : 'Определение…'}
               </div>
             </div>
@@ -138,7 +140,7 @@ export default function PerformancePage() {
               <div className="stat-card__label">Оперативная память</div>
               <div className="stat-card__value">
                 {sys ? formatGb(sys.totalRamBytes) : '—'}
-                <div className="muted" style={{ fontSize: '0.75rem', fontWeight: 400 }}>
+                <div className="muted" style={{ fontSize: '0.875rem', fontWeight: 400 }}>
                   доступно {sys ? formatGb(sys.availableRamBytes) : '—'}
                 </div>
               </div>
@@ -211,6 +213,16 @@ export default function PerformancePage() {
                     }
                   />
                   <span className="muted">MB</span>
+                </div>
+              </div>
+              <div className="settings-row">
+                <span>Быстрый выбор</span>
+                <div className="choices">
+                  {[2, 4, 6, 8, 12, 16].map((gb) => (
+                    <button key={gb} type="button" className={`button button--sm ${ramMb === gb * 1024 ? 'button--success' : 'button--ghost'}`} disabled={totalMb > 0 && gb * 1024 > totalMb} onClick={() => setRamMb(gb * 1024)}>
+                      {gb} ГБ
+                    </button>
+                  ))}
                 </div>
               </div>
               {globalWarning && <p className="notice notice--warn">{globalWarning}</p>}

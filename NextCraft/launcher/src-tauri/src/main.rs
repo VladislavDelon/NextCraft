@@ -2,13 +2,17 @@
 
 mod auth;
 mod backups;
+mod benchmark;
 mod branding;
+mod cache;
 mod commands;
 mod diagnostics;
 mod download;
 mod engine;
+mod extras;
 mod fabric;
 mod guest;
+mod importer;
 mod health;
 mod installer;
 mod instances;
@@ -21,13 +25,17 @@ mod modrinth;
 mod mods;
 mod neoforge;
 mod paths;
+mod procutil;
 mod sessions;
 mod system;
 mod users;
 mod worlds;
 
 fn main() {
+    let mut startup_bench = benchmark::Benchmark::new("launcher_startup");
+
     let data_root = paths::data_root().expect("failed to resolve data root");
+    startup_bench.checkpoint("data_root_resolved");
 
     // Stage L19: unified launcher logging under data/logs/ (5 files,
     // rotation, secret masking) + panic capture into crash.log.
@@ -36,6 +44,7 @@ fn main() {
             .or_else(|_| logging::LogManager::new(&std::env::temp_dir()))
             .expect("failed to init logging"),
     );
+    startup_bench.checkpoint("logging_initialized");
     logging::install_panic_hook();
     logging::log_event(logging::Level::Info, "app", "launcher starting");
 
@@ -75,6 +84,8 @@ fn main() {
     auth_manager.restore();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             use tauri::Manager;
@@ -109,6 +120,7 @@ fn main() {
         .manage(launch::LaunchManager::new(data_root.clone()))
         .manage(engine::EngineManager::new())
         .manage(health::HealthManager::new())
+        .manage(cache::CacheManager::new())
         .manage(Some(log_manager))
         .manage(auth_manager)
         .invoke_handler(tauri::generate_handler![
@@ -124,6 +136,9 @@ fn main() {
             commands::duplicate_instance,
             commands::delete_instance,
             commands::update_instance_settings,
+            commands::set_active_instance,
+            commands::clear_active_instance,
+            commands::get_active_instance,
             commands::detect_java,
             commands::validate_java_path,
             commands::minecraft_versions,
@@ -154,6 +169,7 @@ fn main() {
             commands::modrinth_project,
             commands::modrinth_project_versions,
             commands::start_mod_install,
+            commands::start_bulk_mod_install,
             commands::list_instance_mods,
             commands::set_mod_enabled,
             commands::delete_mod,
@@ -187,6 +203,7 @@ fn main() {
             commands::restore_world_backup,
             commands::delete_world_backup,
             commands::delete_world,
+            commands::create_world,
             commands::open_world_folder,
             commands::game_stats,
             commands::data_usage,
@@ -198,6 +215,21 @@ fn main() {
             commands::login_as_guest,
             commands::logout_local_user,
             commands::switch_local_user,
+            commands::rename_local_user,
+            commands::list_resource_packs,
+            commands::search_resource_packs,
+            commands::install_resource_pack,
+            commands::repair_mods,
+            commands::set_player_skin,
+            commands::installed_mod,
+            commands::import_into_instance,
+            commands::open_url,
+            commands::click_sound,
+            commands::check_mod_conflicts,
+            commands::installed_mod_categories,
+            commands::add_resource_pack,
+            commands::delete_resource_pack,
+            commands::open_resource_packs_folder,
             commands::change_local_password,
             commands::delete_local_user,
             commands::system_info,
@@ -210,6 +242,11 @@ fn main() {
             commands::save_diagnostics_report,
             commands::get_user_settings,
             commands::set_user_settings,
+            commands::set_active_minecraft_version,
+            commands::get_active_minecraft_version,
+            commands::set_active_instance,
+            commands::clear_active_instance,
+            commands::get_active_instance,
             commands::start_health_check,
             commands::health_status,
             commands::cancel_health_check,
@@ -223,4 +260,11 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running NextCraft Launcher");
+
+    // Print startup benchmark in debug mode
+    #[cfg(debug_assertions)]
+    {
+        startup_bench.checkpoint("tauri_running");
+        startup_bench.print_summary();
+    }
 }

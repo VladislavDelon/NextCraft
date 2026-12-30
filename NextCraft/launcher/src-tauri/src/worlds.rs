@@ -363,7 +363,7 @@ pub fn world_cover(data_root: &Path, instance_id: &str, world: &str) -> Result<O
     )))
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
     for chunk in bytes.chunks(3) {
@@ -384,6 +384,295 @@ fn base64_encode(bytes: &[u8]) -> String {
 pub fn delete_world_dir(data_root: &Path, instance_id: &str, world: &str) -> Result<(), String> {
     let dir = world_dir_for(data_root, instance_id, world)?;
     fs::remove_dir_all(&dir).map_err(|e| format!("delete {}: {e}", dir.display()))
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorldInput {
+    pub instance_id: String,
+    pub name: String,
+    pub seed: Option<String>,
+    pub game_mode: String, // "survival", "creative", "adventure", "spectator"
+    pub difficulty: String, // "peaceful", "easy", "normal", "hard"
+    pub enable_cheats: bool,
+    pub generate_structures: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Minimal NBT serializer for level.dat generation
+// ---------------------------------------------------------------------------
+
+/// NBT tag payload. Only the subset needed for a level.dat is implemented.
+enum Nbt {
+    Byte(i8),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Str(String),
+    Compound(Vec<(String, Nbt)>),
+}
+
+impl Nbt {
+    fn tag_id(&self) -> u8 {
+        match self {
+            Nbt::Byte(_) => 1,
+            Nbt::Int(_) => 3,
+            Nbt::Long(_) => 4,
+            Nbt::Float(_) => 5,
+            Nbt::Str(_) => 8,
+            Nbt::Compound(_) => 10,
+        }
+    }
+
+    fn write_payload(&self, out: &mut Vec<u8>) {
+        match self {
+            Nbt::Byte(v) => out.push(*v as u8),
+            Nbt::Int(v) => out.extend_from_slice(&v.to_be_bytes()),
+            Nbt::Long(v) => out.extend_from_slice(&v.to_be_bytes()),
+            Nbt::Float(v) => out.extend_from_slice(&v.to_be_bytes()),
+            Nbt::Str(s) => {
+                let bytes = s.as_bytes();
+                out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                out.extend_from_slice(bytes);
+            }
+            Nbt::Compound(entries) => {
+                for (name, tag) in entries {
+                    out.push(tag.tag_id());
+                    let name_bytes = name.as_bytes();
+                    out.extend_from_slice(&(name_bytes.len() as u16).to_be_bytes());
+                    out.extend_from_slice(name_bytes);
+                    tag.write_payload(out);
+                }
+                out.push(0); // TAG_End
+            }
+        }
+    }
+}
+
+/// Serializes a root compound (with empty name) into raw NBT bytes.
+fn nbt_root(root: Nbt) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(10); // TAG_Compound
+    out.extend_from_slice(&0u16.to_be_bytes()); // empty root name
+    root.write_payload(&mut out);
+    out
+}
+
+fn compound(entries: Vec<(&str, Nbt)>) -> Nbt {
+    Nbt::Compound(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+}
+
+fn byte(v: bool) -> Nbt {
+    Nbt::Byte(if v { 1 } else { 0 })
+}
+
+/// Maps a Minecraft version string to its data version (best effort).
+fn data_version_for(mc_version: &str) -> i32 {
+    match mc_version {
+        v if v.starts_with("1.21.4") => 4189,
+        v if v.starts_with("1.21.2") || v.starts_with("1.21.3") => 4080,
+        v if v == "1.21.1" => 3955,
+        v if v == "1.21" => 3953,
+        v if v.starts_with("1.20.5") || v.starts_with("1.20.6") => 3837,
+        v if v.starts_with("1.20.3") || v.starts_with("1.20.4") => 3700,
+        v if v.starts_with("1.20.2") => 3578,
+        v if v.starts_with("1.20") => 3465,
+        v if v.starts_with("1.19.4") => 3337,
+        v if v.starts_with("1.19.3") => 3218,
+        v if v.starts_with("1.19") => 3120,
+        v if v.starts_with("1.18") => 2865,
+        _ => 3955, // default to 1.21.x
+    }
+}
+
+/// Builds the gzip-compressed NBT bytes for a valid `level.dat` with the
+/// requested world settings. Dimensions reference vanilla presets, so
+/// Minecraft fills in the full generation parameters on first load.
+fn build_level_dat(
+    world_name: &str,
+    mc_version: &str,
+    seed: i64,
+    input: &CreateWorldInput,
+) -> Result<Vec<u8>, String> {
+    let game_type: i32 = match input.game_mode.as_str() {
+        "creative" => 1,
+        "adventure" => 2,
+        "spectator" => 3,
+        _ => 0,
+    };
+    let difficulty: i8 = match input.difficulty.as_str() {
+        "peaceful" => 0,
+        "easy" => 1,
+        "hard" => 3,
+        _ => 2,
+    };
+    let data_version = data_version_for(mc_version);
+    let now_millis: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    let noise_dimension = |dim_type: &str, preset: &str, biome: Nbt| {
+        compound(vec![
+            ("type", Nbt::Str(dim_type.to_string())),
+            (
+                "generator",
+                compound(vec![
+                    ("type", Nbt::Str("minecraft:noise".to_string())),
+                    ("biome_source", biome),
+                    ("settings", Nbt::Str(preset.to_string())),
+                ]),
+            ),
+        ])
+    };
+    let multi_noise = |preset: &str| {
+        compound(vec![
+            ("type", Nbt::Str("minecraft:multi_noise".to_string())),
+            ("preset", Nbt::Str(preset.to_string())),
+        ])
+    };
+
+    let dimensions = compound(vec![
+        (
+            "minecraft:overworld",
+            noise_dimension("minecraft:overworld", "minecraft:overworld", multi_noise("minecraft:overworld")),
+        ),
+        (
+            "minecraft:the_nether",
+            noise_dimension("minecraft:the_nether", "minecraft:nether", multi_noise("minecraft:nether")),
+        ),
+        (
+            "minecraft:the_end",
+            noise_dimension(
+                "minecraft:the_end",
+                "minecraft:end",
+                compound(vec![("type", Nbt::Str("minecraft:the_end".to_string()))]),
+            ),
+        ),
+    ]);
+
+    let world_gen_settings = compound(vec![
+        ("bonus_chest", byte(false)),
+        ("generate_features", byte(input.generate_structures)),
+        ("seed", Nbt::Long(seed)),
+        ("dimensions", dimensions),
+    ]);
+
+    let version = compound(vec![
+        ("Id", Nbt::Int(data_version)),
+        ("Name", Nbt::Str(mc_version.to_string())),
+        ("Series", Nbt::Str("main".to_string())),
+        ("Snapshot", byte(false)),
+    ]);
+
+    let data = compound(vec![
+        ("allowCommands", byte(input.enable_cheats)),
+        ("bonus_chest", byte(false)),
+        ("clearWeatherTime", Nbt::Int(0)),
+        ("DataVersion", Nbt::Int(data_version)),
+        ("DayTime", Nbt::Long(0)),
+        ("Difficulty", Nbt::Byte(difficulty)),
+        ("DifficultyLocked", byte(false)),
+        ("GameType", Nbt::Int(game_type)),
+        ("hardcore", byte(false)),
+        ("initialized", byte(true)),
+        ("LastPlayed", Nbt::Long(now_millis)),
+        ("LevelName", Nbt::Str(world_name.to_string())),
+        ("raining", byte(false)),
+        ("rainTime", Nbt::Int(100_000)),
+        ("SpawnAngle", Nbt::Float(0.0)),
+        ("SpawnX", Nbt::Int(0)),
+        ("SpawnY", Nbt::Int(64)),
+        ("SpawnZ", Nbt::Int(0)),
+        ("thundering", byte(false)),
+        ("thunderTime", Nbt::Int(100_000)),
+        ("Time", Nbt::Long(0)),
+        ("version", Nbt::Int(19133)),
+        ("Version", version),
+        ("WorldGenSettings", world_gen_settings),
+    ]);
+
+    let root = compound(vec![("Data", data)]);
+    let raw = nbt_root(root);
+
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(&raw)
+        .map_err(|e| format!("gzip level.dat: {e}"))?;
+    encoder.finish().map_err(|e| format!("gzip level.dat: {e}"))
+}
+
+/// Creates a new Minecraft world from the launcher. This generates a minimal
+/// level.dat file with the specified settings. The world will be fully generated
+/// when the player first enters it in Minecraft.
+pub fn create_world(data_root: &Path, input: CreateWorldInput) -> Result<WorldInfo, String> {
+    let store = InstanceStore::new(data_root.join("instances"));
+    let instance = store.get(&input.instance_id)?;
+    if instance.game_type != GameType::MinecraftOriginal {
+        return Err("worlds are only available for Minecraft Original instances".to_string());
+    }
+
+    // Validate world name
+    let world_name = input.name.trim();
+    if world_name.is_empty() || world_name.len() > 64 {
+        return Err("world name must be 1-64 characters".to_string());
+    }
+    if world_name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+        return Err("world name contains forbidden characters".to_string());
+    }
+
+    // Create world directory
+    let saves_dir = data_root
+        .join("instances")
+        .join(&instance.id)
+        .join(&instance.game_directory)
+        .join("saves");
+    fs::create_dir_all(&saves_dir)
+        .map_err(|e| format!("failed to create saves directory: {e}"))?;
+
+    let world_dir = saves_dir.join(&world_name);
+    if world_dir.exists() {
+        return Err("world with this name already exists".to_string());
+    }
+    fs::create_dir_all(&world_dir)
+        .map_err(|e| format!("failed to create world directory: {e}"))?;
+
+    // Create required subdirectories
+    fs::create_dir_all(world_dir.join("region"))
+        .map_err(|e| format!("failed to create region directory: {e}"))?;
+    fs::create_dir_all(world_dir.join("playerdata"))
+        .map_err(|e| format!("failed to create playerdata directory: {e}"))?;
+    fs::create_dir_all(world_dir.join("data"))
+        .map_err(|e| format!("failed to create data directory: {e}"))?;
+
+    // Generate a valid NBT level.dat (gzip-compressed) so Minecraft can open
+    // the world directly from the single-player list.
+    let seed: i64 = input.seed.as_ref().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64
+    });
+
+    let mc_version = instance.minecraft_version.as_deref().unwrap_or("1.21.1");
+    let level_bytes = build_level_dat(&world_name, mc_version, seed, &input)?;
+    fs::write(world_dir.join("level.dat"), level_bytes)
+        .map_err(|e| format!("failed to write level.dat: {e}"))?;
+
+    // session.lock content is opaque to the launcher — Minecraft rewrites it.
+    fs::write(world_dir.join("session.lock"), format!("{}", seed))
+        .map_err(|e| format!("failed to write session.lock: {e}"))?;
+
+    // Scan the created world
+    let names = load_names(data_root);
+    let world_info = scan_world(&instance, &world_dir, &names)
+        .ok_or_else(|| "failed to scan created world".to_string())?;
+
+    Ok(world_info)
 }
 
 #[cfg(test)]
@@ -415,6 +704,37 @@ mod tests {
         fs::write(saves.join("region").join("r.0.0.mca"), vec![0u8; 1024]).unwrap();
         fs::write(saves.join("playerdata").join("p.dat"), vec![0u8; 512]).unwrap();
         (root, instance.id)
+    }
+
+    #[test]
+    fn builds_valid_level_dat() {
+        let input = CreateWorldInput {
+            instance_id: "x".to_string(),
+            name: "Test".to_string(),
+            seed: Some("42".to_string()),
+            game_mode: "survival".to_string(),
+            difficulty: "normal".to_string(),
+            enable_cheats: true,
+            generate_structures: true,
+        };
+        let bytes = build_level_dat("Test", "1.21.1", 42, &input).unwrap();
+        // gzip magic
+        assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+        // decompress and check NBT root
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let mut dec = GzDecoder::new(&bytes[..]);
+        let mut raw = Vec::new();
+        dec.read_to_end(&mut raw).unwrap();
+        assert_eq!(raw[0], 10); // TAG_Compound root
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("Data"));
+        assert!(text.contains("LevelName"));
+        assert!(text.contains("Test"));
+        assert!(text.contains("WorldGenSettings"));
+        assert!(text.contains("minecraft:overworld"));
+        assert!(text.contains("minecraft:the_nether"));
+        assert!(text.contains("minecraft:the_end"));
     }
 
     #[test]

@@ -4,3 +4,14 @@ launcher/src-tauri/target/
 launcher/src-tauri/gen/
 launcher/src-tauri/engine-bin/
 engine/target/
+
+# Local secrets and logs
+.env
+*.log
+
+# Local dev artifacts
+installer.log
+checkwin.ps1
+uia.ps1
+winop.ps1
+wins.ps1

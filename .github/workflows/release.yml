@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            NextCraft/engine
+            NextCraft/launcher/src-tauri
+
+      - name: Build NextCraft Engine (release)
+        run: cargo build --release --manifest-path NextCraft/engine/Cargo.toml
+
+      - name: Stage engine for the launcher bundle
+        run: |
+          New-Item -ItemType Directory -Force -Path NextCraft/launcher/src-tauri/engine-bin | Out-Null
+          Copy-Item NextCraft/engine/target/release/nextcraft-engine.exe NextCraft/launcher/src-tauri/engine-bin/nextcraft-engine.exe -Force
+
+      - name: Install launcher dependencies
+        working-directory: NextCraft/launcher
+        run: npm ci
+
+      - name: Build and sign the launcher
+        working-directory: NextCraft/launcher
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri build
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            NextCraft/launcher/src-tauri/target/release/bundle/nsis/*.exe
+            NextCraft/launcher/src-tauri/target/release/bundle/nsis/*.sig
+            NextCraft/launcher/src-tauri/target/release/bundle/nsis/*.zip
+            NextCraft/launcher/src-tauri/target/release/latest.json
+            NextCraft/launcher/src-tauri/target/release/bundle/nsis/latest.json
+          generate_release_notes: true

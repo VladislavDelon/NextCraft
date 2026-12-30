@@ -441,6 +441,7 @@ impl EngineManager {
             .map_err(|e| format!("clone log handle: {e}"))?;
 
         let mut cmd = Command::new(&exe);
+        crate::procutil::no_window(&mut cmd);
         cmd.arg("--data-root")
             .arg(&root)
             .arg("--world")

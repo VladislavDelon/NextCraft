@@ -1,3 +1,4 @@
+import { toastOk } from './Toast';
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../api';
 import type { Instance, InstalledMod } from '../types';
@@ -42,15 +43,21 @@ export default function ModsPanel({ instance, onOpenCatalog }: Props) {
       .finally(() => setBusy(null));
   };
 
+  const checkLibraries = () => {
+    api
+      .repairMods(instance.id)
+      .then((added) => {
+        toastOk(added.length ? `Установлены библиотеки: ${added.join(', ')}` : 'Все нужные библиотеки на месте');
+        refresh();
+      })
+      .catch((err) => setError(String(err)));
+  };
+
   const handleDelete = (mod: InstalledMod) => {
-    const confirm = window.prompt(
-      `Удалить мод «${mod.title}»?\n\nВведите имя файла для подтверждения:\n${mod.fileName}`,
-    );
-    if (confirm === null) return;
     setBusy(mod.fileName);
     setError(null);
     api
-      .deleteMod(instance.id, mod.fileName, confirm)
+      .deleteMod(instance.id, mod.fileName, mod.fileName)
       .then(refresh)
       .catch((err) => setError(String(err)))
       .finally(() => setBusy(null));
@@ -72,6 +79,9 @@ export default function ModsPanel({ instance, onOpenCatalog }: Props) {
         </span>
         <button type="button" className="button button--ghost button--sm" onClick={() => api.openModsFolder(instance.id).catch((e) => setError(String(e)))}>
           Открыть папку mods
+        </button>
+        <button type="button" className="button button--ghost button--sm" onClick={checkLibraries}>
+          Проверить библиотеки
         </button>
         {onOpenCatalog && (
           <button type="button" className="button button--primary button--sm" onClick={onOpenCatalog}>

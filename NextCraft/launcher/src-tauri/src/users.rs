@@ -31,14 +31,14 @@ const MAX_PASSWORD_LEN: usize = 128;
 
 /// Per-user subdirectories created under `data/users/<id>/`.
 const USER_SUBDIRS: &[&str] = &[
-    "instances",
-    "modpacks",
-    "stats",
-    "stats/sessions",
-    "backups",
-    "worlds",
-    "engine/worlds",
-    "engine/logs",
+    "instances",       // Game instances (Minecraft versions, loaders)
+    "modpacks",        // Custom modpacks
+    "stats",           // Statistics
+    "stats/sessions",  // Session data
+    "backups",         // World backups
+    "worlds",          // World data
+    "engine/worlds",   // NextCraft Engine worlds
+    "engine/logs",     // NextCraft Engine logs
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,6 +51,9 @@ pub struct UserRecord {
     /// `None` for the guest account.
     #[serde(default)]
     pub password_hash: Option<String>,
+    /// Microsoft auth tokens stored for this user (if any).
+    #[serde(default)]
+    pub has_microsoft_auth: bool,
 }
 
 /// Public view — never exposes the password hash.
@@ -214,6 +217,7 @@ fn guest_record() -> UserRecord {
         is_guest: true,
         created_at: "builtin".to_string(),
         password_hash: None,
+        has_microsoft_auth: false,
     }
 }
 
@@ -281,6 +285,7 @@ pub fn create_user(username: &str, password: &str) -> Result<UserInfo, String> {
         is_guest: false,
         created_at: chrono::Utc::now().to_rfc3339(),
         password_hash: Some(hash_password(&password)?),
+        has_microsoft_auth: false,
     };
     save_user(&root, &record)?;
     ensure_user_dirs(&user_dir(&root, &id))?;
@@ -309,6 +314,29 @@ pub fn login(username: &str, password: &str) -> Result<UserInfo, String> {
     }
     set_current(&root, &record.id)?;
     maybe_migrate(&root, &user_dir(&root, &record.id))?;
+    Ok(UserInfo::from(&record))
+}
+
+/// Changes the login of a local account; the current password is required.
+pub fn rename_user(user_id: &str, password: &str, new_username: &str) -> Result<UserInfo, String> {
+    let root = paths::data_root()?;
+    if user_id == GUEST_ID {
+        return Err("у гостя нет логина".to_string());
+    }
+    let username = validate_username(new_username)?;
+    if list_users()?
+        .iter()
+        .any(|u| u.id != user_id && u.username.to_lowercase() == username.to_lowercase())
+    {
+        return Err(format!("пользователь «{username}» уже существует"));
+    }
+    let mut record = load_user(&root, user_id)?;
+    let stored = record.password_hash.as_deref().unwrap_or_default();
+    if !verify_password(password, stored) {
+        return Err("неверный текущий пароль".to_string());
+    }
+    record.username = username;
+    save_user(&root, &record)?;
     Ok(UserInfo::from(&record))
 }
 
@@ -399,7 +427,8 @@ pub fn change_password(
 
 /// Deletes a local account. The guest account cannot be deleted. The user's
 /// whole data directory is removed — the UI requires typing the username to
-/// confirm, since this is irreversible.
+/// confirm, since this is irreversible. Microsoft auth tokens are also cleared
+/// if the user had them.
 pub fn delete_user(user_id: &str, confirm_username: &str) -> Result<(), String> {
     let root = paths::data_root()?;
     if user_id == GUEST_ID {
@@ -412,9 +441,31 @@ pub fn delete_user(user_id: &str, confirm_username: &str) -> Result<(), String> 
     if current_user()?.map(|u| u.id == user_id).unwrap_or(false) {
         return Err("нельзя удалить текущего пользователя — сначала переключитесь".to_string());
     }
+
+    // Clear Microsoft auth tokens if this user had them
+    if record.has_microsoft_auth {
+        // Note: Microsoft auth tokens are stored globally in keyring, not per-user.
+        // We clear them when deleting a user that had Microsoft auth to ensure
+        // their auth data is fully removed. Users can re-auth with their Microsoft account.
+        let _ = crate::auth::clear_microsoft_auth();
+    }
+
+    // Delete the user's entire data directory (instances, modpacks, stats, backups, worlds, etc.)
     fs::remove_dir_all(user_dir(&root, user_id))
         .map_err(|e| format!("delete user dir: {e}"))?;
     Ok(())
+}
+
+/// Marks the current user as having Microsoft auth (after successful sign-in).
+pub fn mark_microsoft_auth() -> Result<(), String> {
+    let root = paths::data_root()?;
+    let user = current_user()?.ok_or_else(|| "no current user".to_string())?;
+    if user.is_guest {
+        return Ok(()); // Guest accounts don't store Microsoft auth
+    }
+    let mut record = load_user(&root, &user.id)?;
+    record.has_microsoft_auth = true;
+    save_user(&root, &record)
 }
 
 // ---------------------------------------------------------------------------

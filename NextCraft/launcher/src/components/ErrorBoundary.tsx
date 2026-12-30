@@ -37,7 +37,7 @@ export default class ErrorBoundary extends Component<Props, State> {
             записаны в <code>data/logs/frontend.log</code> — их можно отправить
             разработчику для исправления.
           </p>
-          <p className="muted mono" style={{ fontSize: '0.8rem' }}>
+          <p className="muted mono" style={{ fontSize: '0.875rem' }}>
             {this.state.error.message}
           </p>
           <div className="error-boundary__actions">

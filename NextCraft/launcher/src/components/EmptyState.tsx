@@ -21,7 +21,7 @@ export default function EmptyState({
 }: Props) {
   return (
     <div className="empty-state">
-      <div className="empty-state__icon">◌</div>
+      <img className="empty-state__art" src="/art/empty.svg" alt="" />
       <h2>{title}</h2>
       {description && <p>{description}</p>}
       {(actionLabel || secondaryLabel) && (

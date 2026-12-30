@@ -159,7 +159,7 @@ export default function LogsPanel() {
       </div>
 
       {selectedFile && (
-        <p className="muted" style={{ margin: '6px 0 10px', fontSize: '0.78rem' }}>
+        <p className="muted" style={{ margin: '6px 0 10px', fontSize: '0.875rem' }}>
           {file}: {fmtSize(selectedFile.size)}
           {result ? ` · показано ${result.returned} из ${result.totalLines}` : ''}
           {result?.truncated ? ' · (обрезано)' : ''}

@@ -377,8 +377,9 @@ export default function UsersPage({ current, onUserChanged }: Props) {
         >
           <p>
             Пользователь <strong>{deleteTarget.username}</strong> будет удалён вместе со всеми
-            его данными: игровыми конфигурациями, мирами, модами, статистикой и резервными
-            копиями. Действие необратимо.
+            его данными: логином и паролем, Microsoft авторизацией (если была),
+            игровыми конфигурациями, версиями Minecraft, модами, сборками (modpacks),
+            мирами, статистикой и резервными копиями. Действие необратимо.
           </p>
           <div className="field">
             <label htmlFor="delete-user-confirm">Введите имя пользователя для подтверждения</label>

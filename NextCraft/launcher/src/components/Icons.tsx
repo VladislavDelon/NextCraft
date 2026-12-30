@@ -165,3 +165,82 @@ export const IconShield = (p: IconProps) => (
     <path d="m9 12 2 2 4-4" />
   </Svg>
 );
+
+export const IconPuzzle = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M14 4a2 2 0 1 0-4 0v2H5v5h2a2 2 0 1 1 0 4H5v5h5v-2a2 2 0 1 1 4 0v2h5v-5h-2a2 2 0 1 1 0-4h2V6h-5V4Z" />
+  </Svg>
+);
+
+export const IconImage = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="3" width="18" height="18" rx="3" />
+    <circle cx="9" cy="9" r="1.6" />
+    <path d="m21 16-5-5L5 21" />
+  </Svg>
+);
+
+export const IconBell = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M6 9a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8" />
+    <path d="M10.5 21a1.8 1.8 0 0 0 3 0" />
+  </Svg>
+);
+
+export const IconMore = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />
+  </Svg>
+);
+
+export const IconCalendar = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="5" width="18" height="16" rx="2" />
+    <path d="M3 10h18M8 3v4M16 3v4" />
+  </Svg>
+);
+
+export const IconDatabase = (p: IconProps) => (
+  <Svg {...p}>
+    <ellipse cx="12" cy="5" rx="8" ry="3" />
+    <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.700 3.600 3 8 3s8-1.3 8-3" />
+  </Svg>
+);
+
+export const IconGamepad = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M7 7h10a5 5 0 0 1 4 8c-1 3-3 2-5-1H8c-2 3-4 4-5 1a5 5 0 0 1 4-8Z" />
+    <path d="M8 9v4M6 11h4M16 11h.01" />
+  </Svg>
+);
+
+export const IconRocket = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 15c-1.500 1.500-2 6-2 6s4.500-.5 6-2M9 15l-3-3c2-6 7-10 15-9 1 8-3 13-9 15Z" />
+    <circle cx="14.500" cy="9.500" r="1.500" />
+  </Svg>
+);
+
+export const IconSliders = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" />
+    <circle cx="15" cy="6" r="2" />
+    <circle cx="9" cy="12" r="2" />
+    <circle cx="17" cy="18" r="2" />
+  </Svg>
+);
+
+export const IconServer = (p: IconProps) => (
+  <Svg {...p}>
+    <rect x="3" y="4" width="18" height="7" rx="2" />
+    <rect x="3" y="13" width="18" height="7" rx="2" />
+    <path d="M7 7.5h.01M7 16.5h.01" />
+  </Svg>
+);
+
+export const IconSun = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.500 1.500M17.500 17.500 19 19M19 5l-1.500 1.500M6.500 17.500 5 19" />
+  </Svg>
+);

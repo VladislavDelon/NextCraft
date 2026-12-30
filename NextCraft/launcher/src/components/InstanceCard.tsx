@@ -24,6 +24,8 @@ interface Props {
   onRename: (instance: Instance) => void;
   onDuplicate: (instance: Instance) => void;
   onDelete: (instance: Instance) => void;
+  onActivate?: (instance: Instance) => void;
+  isActive?: boolean;
 }
 
 function versionLine(instance: Instance): string {
@@ -35,33 +37,43 @@ function versionLine(instance: Instance): string {
   return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
 }
 
-export default function InstanceCard({ instance, onManage, onPlay, onRename, onDuplicate, onDelete }: Props) {
+export default function InstanceCard({ instance, onManage, onPlay, onRename, onDuplicate, onDelete, onActivate, isActive }: Props) {
   const isEngine = instance.game_type === 'nextcraft_engine';
   return (
-    <article className="instance-card">
+    <article title={instance.game_directory} className={`instance-card instance-card--art instance-card--${isEngine ? 'engine' : instance.loader_type} ${isActive ? 'instance-card--active' : ''}`}>
       <div className="instance-card__top">
         <div>
           <h3>{instance.name}</h3>
           <p className="muted">{versionLine(instance)}</p>
         </div>
         <div className="instance-card__badges">
+          {isActive && <span className="badge badge--success">Активна</span>}
           <span className={`badge ${isEngine ? 'badge--engine' : 'badge--original'}`}>
             {GAME_LABELS[instance.game_type]}
           </span>
           <span className="badge badge--status">{STATUS_LABELS[instance.status]}</span>
         </div>
       </div>
-      <div className="instance-card__meta mono">{instance.game_directory}</div>
       <div className="instance-card__actions">
         <button
           type="button"
-          className="button button--primary"
+          className="button button--primary button--sm"
           onClick={() => onPlay(instance)}
           title={isEngine ? 'Открыть раздел NextCraft Engine' : 'Запустить игру'}
         >
           Играть
         </button>
-        <button type="button" className="button button--ghost" onClick={() => onManage(instance)}>
+        {onActivate && !isEngine && (
+          <button
+            type="button"
+            className={`button button--sm ${isActive ? 'button--success' : 'button--ghost'}`}
+            onClick={() => onActivate(instance)}
+            title={isActive ? 'Деактивировать' : 'Активировать для установки модов'}
+          >
+            {isActive ? 'Активна' : 'Активировать'}
+          </button>
+        )}
+        <button type="button" className="button button--ghost button--sm" onClick={() => onManage(instance)}>
           Управление
         </button>
       </div>

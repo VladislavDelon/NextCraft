@@ -14,7 +14,8 @@ java {
 sourceSets {
     main {
         java {
-            srcDirs = ['nextcraft']
+            srcDirs = ['.']
+            exclude('build/**')
         }
     }
 }

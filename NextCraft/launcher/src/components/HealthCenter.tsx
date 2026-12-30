@@ -29,7 +29,7 @@ function ItemRow({ item }: { item: CheckItem }) {
       <div className="diag-item__body">
         <div className="diag-item__name">
           {item.name}
-          {item.code && <span className="mono muted" style={{ marginLeft: 8, fontSize: '0.72rem' }}>{item.code}</span>}
+          {item.code && <span className="mono muted" style={{ marginLeft: 8, fontSize: '0.8125rem' }}>{item.code}</span>}
         </div>
         <div className="diag-item__detail muted">{item.detail}</div>
         {item.recommendation && (
@@ -166,7 +166,7 @@ export default function HealthCenter({ autoStart = 0 }: { autoStart?: number }) 
           </button>
         )}
         {status?.reportPath && (
-          <span className="muted mono" style={{ fontSize: '0.75rem', alignSelf: 'center' }}>
+          <span className="muted mono" style={{ fontSize: '0.875rem', alignSelf: 'center' }}>
             Отчёт: {status.reportPath}
           </span>
         )}
@@ -222,7 +222,7 @@ export default function HealthCenter({ autoStart = 0 }: { autoStart?: number }) 
         </>
       )}
 
-      <h3 style={{ margin: '22px 0 10px', fontSize: '1rem' }}>История проверок</h3>
+      <h3 style={{ margin: '22px 0 10px', fontSize: '1.0625rem' }}>История проверок</h3>
       {reports.length === 0 ? (
         <p className="muted">Отчётов пока нет — они создаются после каждой полной проверки.</p>
       ) : (

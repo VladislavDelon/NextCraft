@@ -131,14 +131,14 @@ export default function JavaPage() {
               {mcInstances.map((i) => (
                 <div key={i.id} className="java-item">
                   <span>{i.name}</span>
-                  <span className="mono muted" style={{ fontSize: '0.75rem', wordBreak: 'break-all' }}>
+                  <span className="mono muted" style={{ fontSize: '0.875rem', wordBreak: 'break-all' }}>
                     {i.java_settings?.path ?? 'Авто'}
                   </span>
                   <span className="muted">MC {i.minecraft_version ?? '—'}</span>
                 </div>
               ))}
             </div>
-            <p className="muted" style={{ marginTop: 10, fontSize: '0.78rem' }}>
+            <p className="muted" style={{ marginTop: 10, fontSize: '0.875rem' }}>
               Путь к Java для конкретной конфигурации меняется в её настройках
               (вкладка «Настройки» → «Путь к Java»).
             </p>
@@ -220,7 +220,7 @@ export default function JavaPage() {
               </button>
             )}
           </div>
-          <p className="muted" style={{ fontSize: '0.78rem' }}>
+          <p className="muted" style={{ fontSize: '0.875rem' }}>
             Выбор конкретной Java для каждой конфигурации — в её настройках.
           </p>
         </div>

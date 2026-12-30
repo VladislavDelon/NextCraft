@@ -433,6 +433,14 @@ pub fn verify_modrinth_file(path: &Path, file: &ModrinthFile) -> bool {
         .unwrap_or(false)
 }
 
+pub fn primary_file(version: &ModrinthVersion) -> Option<&crate::modrinth::ModrinthFile> {
+    const EXTRAS: [&str; 4] = ["-sources.jar", "-dev.jar", "-javadoc.jar", "-api.jar"];
+    let named = || version.files.iter().filter(|f| !f.filename.is_empty());
+    named()
+        .find(|f| !EXTRAS.iter().any(|suffix| f.filename.ends_with(suffix)))
+        .or_else(|| named().next())
+}
+
 fn version_compatible(version: &ModrinthVersion, mc_version: &str, loader_slug: &str) -> bool {
     version.game_versions.iter().any(|v| v == mc_version)
         && version.loaders.iter().any(|l| l == loader_slug)
@@ -521,11 +529,8 @@ pub fn resolve_install(
             }
         }
 
-        for file in version
-            .files
-            .iter()
-            .filter(|f| !f.filename.is_empty())
-        {
+        // One jar per version: extra files are sources or development builds.
+        if let Some(file) = primary_file(version) {
             files.push(ResolvedModFile {
                 version: version.clone(),
                 file: file.clone(),
@@ -535,8 +540,14 @@ pub fn resolve_install(
         }
 
         for dep in required_deps {
-            let dep_version = if let Some(version_id) = &dep.version_id {
-                modrinth::get_version(agent, version_id)?
+            let pinned = match &dep.version_id {
+                Some(version_id) => Some(modrinth::get_version(agent, version_id)?),
+                None => None,
+            }
+            // Without a project id there is nothing to fall back to.
+            .filter(|v| dep.project_id.is_none() || version_compatible(v, minecraft_version, loader_slug));
+            let dep_version = if let Some(version) = pinned {
+                version
             } else if let Some(dep_project) = &dep.project_id {
                 modrinth::latest_compatible_version(
                     agent,

@@ -6,7 +6,16 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use zip::ZipArchive;
+
+/// Optimized HTTP agent with better timeouts for network operations
+pub fn optimized_agent() -> Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))  // Faster connection timeout (was 30s)
+        .timeout_read(Duration::from_secs(60))     // Optimized read timeout (was 120s)
+        .build()
+}
 
 pub fn sha1_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path)

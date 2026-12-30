@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "NextCraft Launcher",
-        "width": 800,
-        "height": 500,
-        "minWidth": 760,
-        "minHeight": 460,
+        "width": 1100,
+        "height": 720,
+        "minWidth": 860,
+        "minHeight": 560,
         "resizable": true,
         "fullscreen": false,
         "center": true
@@ -25,10 +25,22 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "resources": {
       "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe",
       "Start NextCraft.bat": "Start NextCraft.bat"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "active": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE1NkFDMDQwNTBGOEQ0QzMKUldURDFQaFFRTUJxRmR0b0dyWm1xYVRhbm1CR0p0eUdoLzhwR1Z1b1pBencwb0FYTjRwMUtDK1cK",
+      "endpoints": [
+        "https://github.com/VladislavDelon/NextCraft/releases/latest/download/latest.json"
+      ]
     }
   }
 }

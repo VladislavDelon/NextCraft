@@ -5,11 +5,11 @@ import { toastError, toastOk } from '../components/Toast';
 import {
   backupWorld,
   checkWorld,
+  createWorld,
   deleteWorld,
   deleteWorldBackup,
   gameStatus,
   launchGame,
-  listEngineWorlds,
   listInstances,
   listWorlds,
   openWorldFolder,
@@ -18,7 +18,7 @@ import {
   worldBackups,
   worldCover,
 } from '../api';
-import type { DiagnosticsReport, EngineWorld, Instance, WorldBackup, WorldInfo } from '../types';
+import type { DiagnosticsReport, Instance, WorldBackup, WorldInfo } from '../types';
 
 // ---------------------------------------------------------------------------
 // Formatting helpers
@@ -45,20 +45,6 @@ export function formatDuration(seconds: number | null | undefined): string {
   return `${minutes} мин`;
 }
 
-function formatEngineDate(raw: string): string {
-  if (raw.startsWith('unix:')) {
-    const secs = Number(raw.slice(5));
-    if (Number.isFinite(secs) && secs > 0) {
-      return new Date(secs * 1000).toLocaleDateString('ru-RU', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-      });
-    }
-  }
-  return formatDate(raw);
-}
-
 function formatDate(iso: string | null | undefined): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -83,21 +69,19 @@ const LOADER_LABELS: Record<string, string> = {
 // ---------------------------------------------------------------------------
 
 interface Props {
-  onNavigate: (view: 'manage' | 'games', instance?: Instance | null) => void;
+  onNavigate: (view: 'manage' | 'new', instance?: Instance | null) => void;
 }
 
-type WorldKind = 'all' | 'vanilla' | 'modded' | 'engine';
+type WorldKind = 'all' | 'vanilla' | 'modded';
 
 const KIND_TABS: { id: WorldKind; label: string }[] = [
   { id: 'all', label: 'Все миры' },
   { id: 'vanilla', label: 'Vanilla' },
   { id: 'modded', label: 'Modded' },
-  { id: 'engine', label: 'NextCraft Engine' },
 ];
 
 export default function WorldsPage({ onNavigate }: Props) {
   const [worlds, setWorlds] = useState<WorldInfo[] | null>(null);
-  const [engineWorlds, setEngineWorlds] = useState<EngineWorld[]>([]);
   const [instances, setInstances] = useState<Map<string, Instance>>(new Map());
   const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
@@ -105,16 +89,15 @@ export default function WorldsPage({ onNavigate }: Props) {
   const [detail, setDetail] = useState<WorldInfo | null>(null);
   const [covers, setCovers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
-      const [list, inst, engWorlds] = await Promise.all([
+      const [list, inst] = await Promise.all([
         listWorlds(),
         listInstances(),
-        listEngineWorlds().catch(() => [] as EngineWorld[]),
       ]);
       setWorlds(list);
-      setEngineWorlds(engWorlds);
       setInstances(new Map(inst.map((i) => [i.id, i])));
       // Probe running state for instances that own worlds.
       const ids = [...new Set(list.map((w) => w.instance_id))];
@@ -158,8 +141,7 @@ export default function WorldsPage({ onNavigate }: Props) {
       list = list.filter((w) => !w.loader_type || w.loader_type === 'vanilla');
     } else if (kind === 'modded') {
       list = list.filter((w) => w.loader_type === 'fabric' || w.loader_type === 'neoforge');
-    } else if (kind === 'engine') {
-      list = [];
+
     }
     const q = filter.trim().toLowerCase();
     if (!q) return list;
@@ -171,12 +153,6 @@ export default function WorldsPage({ onNavigate }: Props) {
     );
   }, [worlds, filter, kind]);
 
-  const filteredEngineWorlds = useMemo(() => {
-    if (kind !== 'all' && kind !== 'engine') return [];
-    const q = filter.trim().toLowerCase();
-    if (!q) return engineWorlds;
-    return engineWorlds.filter((w) => w.name.toLowerCase().includes(q));
-  }, [engineWorlds, filter, kind]);
 
   const key = (w: WorldInfo) => `${w.instance_id}/${w.world}`;
 
@@ -206,7 +182,7 @@ export default function WorldsPage({ onNavigate }: Props) {
     act(
       key(w),
       async () => {
-        await launchGame(w.instance_id, w.world);
+        await launchGame(w.instance_id);
       },
       `Запуск «${w.display_name}» в ${w.profile_name}`,
     );
@@ -235,11 +211,11 @@ export default function WorldsPage({ onNavigate }: Props) {
 
   return (
     <div className="page page--wide">
-      <header className="page-header">
+      <header className="page-header page-header--worlds">
         <div>
           <h1>Библиотека миров</h1>
           <p>
-            Единая библиотека сохранений: Vanilla, Modded и NextCraft Engine.
+            Единая библиотека сохранений: Vanilla и Modded.
             У каждого мира видно, в какой конфигурации и каким движком он запускается.
           </p>
         </div>
@@ -251,6 +227,9 @@ export default function WorldsPage({ onNavigate }: Props) {
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
+          <button type="button" className="button button--primary" onClick={() => setShowCreate(true)}>
+            + Создать мир
+          </button>
           <button type="button" className="button button--ghost" onClick={refresh}>
             <IconRefresh size={15} /> Обновить
           </button>
@@ -278,23 +257,24 @@ export default function WorldsPage({ onNavigate }: Props) {
             <div key={i} className="skeleton" style={{ height: '150px' }} />
           ))}
         </div>
-      ) : filtered.length === 0 && filteredEngineWorlds.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <div className="empty">
+          <img className="empty-state__art" src="/art/empty.svg" alt="" />
           <div className="empty__title">
-            {worlds.length === 0 && engineWorlds.length === 0
+            {worlds.length === 0
               ? 'Миров пока нет'
               : 'Ничего не найдено'}
           </div>
           <div className="empty__text">
-            {worlds.length === 0 && engineWorlds.length === 0
-              ? 'Запустите Minecraft или NextCraft Engine и создайте мир — он появится здесь автоматически.'
+            {worlds.length === 0
+              ? 'Запустите Minecraft и создайте мир — он появится здесь автоматически.'
               : 'Попробуйте изменить фильтр или поисковый запрос.'}
           </div>
-          {worlds.length === 0 && engineWorlds.length === 0 && (
+          {worlds.length === 0 && (
             <button
               type="button"
               className="button button--primary"
-              onClick={() => onNavigate('games')}
+              onClick={() => onNavigate('new')}
             >
               К конфигурациям
             </button>
@@ -302,34 +282,6 @@ export default function WorldsPage({ onNavigate }: Props) {
         </div>
       ) : (
         <div className="world-grid">
-          {filteredEngineWorlds.map((w) => (
-            <article key={`engine/${w.name}`} className="world-card world-card--engine">
-              <div className="world-card__cover world-card__cover--engine">
-                <span className="world-card__cover-glyph">◆</span>
-                <span className="badge badge--engine world-card__running">Engine</span>
-              </div>
-              <div className="world-card__body">
-                <div className="world-card__title">{w.name}</div>
-                <div className="world-card__meta">
-                  NextCraft Engine · seed {w.seed}
-                </div>
-                <div className="world-card__stats">
-                  <span title="Размер мира">{formatBytes(w.sizeBytes ?? 0)}</span>
-                  <span title="Сохранённых чанков">{w.savedChunks} чанков</span>
-                  <span title="Создан">{formatEngineDate(w.createdAt)}</span>
-                </div>
-                <div className="world-card__actions">
-                  <button
-                    type="button"
-                    className="button button--primary button--sm"
-                    onClick={() => onNavigate('games')}
-                  >
-                    <IconPlay size={13} /> Открыть Engine
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
           {filtered.map((w) => {
             const k = key(w);
             const running = runningIds.has(w.instance_id);
@@ -380,6 +332,18 @@ export default function WorldsPage({ onNavigate }: Props) {
             );
           })}
         </div>
+      )}
+
+      {showCreate && (
+        <CreateWorldModal
+          instances={[...instances.values()]}
+          busy={busy === 'create-world'}
+          onClose={() => setShowCreate(false)}
+          onCreated={() => {
+            setShowCreate(false);
+            refresh();
+          }}
+        />
       )}
 
       {detail && (
@@ -604,7 +568,7 @@ function WorldDetailModal({
                 </div>
               ))}
             </div>
-            <p className="muted" style={{ marginTop: 8, fontSize: '0.75rem' }}>
+            <p className="muted" style={{ marginTop: 8, fontSize: '0.875rem' }}>
               Проверка структурная: level.dat, region-файлы, playerdata, stats.
               Содержимое чанков не распаковывается.
             </p>
@@ -698,4 +662,131 @@ function act_open_folder(world: WorldInfo) {
   openWorldFolder(world.instance_id, world.world)
     .then(() => toastOk('Папка мира открыта'))
     .catch((err) => toastError(String(err)));
+}
+
+// ---------------------------------------------------------------------------
+// Create world modal
+// ---------------------------------------------------------------------------
+
+interface CreateWorldProps {
+  instances: Instance[];
+  busy: boolean;
+  onClose: () => void;
+  onCreated: () => void;
+}
+
+function CreateWorldModal({ instances, busy, onClose, onCreated }: CreateWorldProps) {
+  const mcInstances = instances.filter(
+    (i) => i.game_type === 'minecraft_original' && i.status === 'installed',
+  );
+  const [instanceId, setInstanceId] = useState(mcInstances[0]?.id ?? '');
+  const [name, setName] = useState('Новый мир');
+  const [seed, setSeed] = useState('');
+  const [gameMode, setGameMode] = useState('survival');
+  const [difficulty, setDifficulty] = useState('normal');
+  const [enableCheats, setEnableCheats] = useState(false);
+  const [generateStructures, setGenerateStructures] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleCreate = async () => {
+    if (!instanceId) {
+      setError('Выберите конфигурацию');
+      return;
+    }
+    if (!name.trim()) {
+      setError('Введите название мира');
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    try {
+      await createWorld({
+        instanceId,
+        name: name.trim(),
+        seed: seed.trim() || null,
+        gameMode,
+        difficulty,
+        enableCheats,
+        generateStructures,
+      });
+      toastOk('Мир создан - он появится в списке миров Minecraft');
+      onCreated();
+    } catch (err) {
+      setError(String(err));
+      toastError(String(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <Modal title="Создать мир" onClose={() => !creating && onClose()}>
+      <p className="muted">
+        Мир будет создан заранее с выбранными настройками. Зайдя в Minecraft, вы просто
+        выберете его в списке миров — генерация начнётся сразу с этими параметрами.
+      </p>
+      <div className="field">
+        <label>Конфигурация</label>
+        <select className="select" value={instanceId} onChange={(e) => setInstanceId(e.target.value)}>
+          {mcInstances.length === 0 && <option value="">Нет установленных конфигураций</option>}
+          {mcInstances.map((i) => (
+            <option key={i.id} value={i.id}>
+              {i.name} (MC {i.minecraft_version ?? '?'} · {i.loader_type ?? 'vanilla'})
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="field">
+        <label>Название мира</label>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={64} autoFocus />
+      </div>
+      <div className="field">
+        <label>Сид (необязательно)</label>
+        <input className="input" value={seed} onChange={(e) => setSeed(e.target.value)} placeholder="Оставьте пустым для случайного" />
+      </div>
+      <div className="field">
+        <label>Режим игры</label>
+        <select className="select" value={gameMode} onChange={(e) => setGameMode(e.target.value)}>
+          <option value="survival">Выживание</option>
+          <option value="creative">Творческий</option>
+          <option value="adventure">Приключение</option>
+          <option value="spectator">Наблюдатель</option>
+        </select>
+      </div>
+      <div className="field">
+        <label>Сложность</label>
+        <select className="select" value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>
+          <option value="peaceful">Мирная</option>
+          <option value="easy">Лёгкая</option>
+          <option value="normal">Обычная</option>
+          <option value="hard">Сложная</option>
+        </select>
+      </div>
+      <div className="field">
+        <label>
+          <input type="checkbox" checked={enableCheats} onChange={(e) => setEnableCheats(e.target.checked)} /> Включить читы
+        </label>
+      </div>
+      <div className="field">
+        <label>
+          <input type="checkbox" checked={generateStructures} onChange={(e) => setGenerateStructures(e.target.checked)} /> Генерировать структуры (деревни, крепости)
+        </label>
+      </div>
+      {error && <p className="notice notice--error">{error}</p>}
+      <div className="modal__footer">
+        <button type="button" className="button button--ghost" onClick={onClose} disabled={creating}>
+          Отмена
+        </button>
+        <button
+          type="button"
+          className="button button--primary"
+          onClick={handleCreate}
+          disabled={creating || busy || !instanceId}
+        >
+          {creating ? 'Создание…' : 'Создать мир'}
+        </button>
+      </div>
+    </Modal>
+  );
 }
