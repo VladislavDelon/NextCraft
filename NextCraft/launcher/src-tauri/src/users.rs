@@ -54,6 +54,10 @@ pub struct UserRecord {
     /// Microsoft auth tokens stored for this user (if any).
     #[serde(default)]
     pub has_microsoft_auth: bool,
+    /// Registered on the NextCraft account service (the password is also
+    /// cached locally so the account can sign in without internet).
+    #[serde(default)]
+    pub online: bool,
 }
 
 /// Public view — never exposes the password hash.
@@ -64,6 +68,7 @@ pub struct UserInfo {
     pub username: String,
     pub is_guest: bool,
     pub created_at: String,
+    pub online: bool,
 }
 
 impl From<&UserRecord> for UserInfo {
@@ -73,6 +78,7 @@ impl From<&UserRecord> for UserInfo {
             username: u.username.clone(),
             is_guest: u.is_guest,
             created_at: u.created_at.clone(),
+            online: u.online,
         }
     }
 }
@@ -218,6 +224,7 @@ fn guest_record() -> UserRecord {
         created_at: "builtin".to_string(),
         password_hash: None,
         has_microsoft_auth: false,
+        online: false,
     }
 }
 
@@ -267,6 +274,10 @@ pub fn needs_setup() -> Result<bool, String> {
 }
 
 pub fn create_user(username: &str, password: &str) -> Result<UserInfo, String> {
+    create_user_with(username, password, false)
+}
+
+fn create_user_with(username: &str, password: &str, online: bool) -> Result<UserInfo, String> {
     let root = paths::data_root()?;
     let username = validate_username(username)?;
     let password = validate_password(password)?;
@@ -286,10 +297,80 @@ pub fn create_user(username: &str, password: &str) -> Result<UserInfo, String> {
         created_at: chrono::Utc::now().to_rfc3339(),
         password_hash: Some(hash_password(&password)?),
         has_microsoft_auth: false,
+        online,
     };
     save_user(&root, &record)?;
     ensure_user_dirs(&user_dir(&root, &id))?;
     Ok(UserInfo::from(&record))
+}
+
+const MIN_ONLINE_PASSWORD_LEN: usize = 8;
+
+fn find_local(root: &Path, username: &str) -> Result<Option<UserRecord>, String> {
+    let found = list_users()?
+        .into_iter()
+        .find(|u| !u.is_guest && u.username.eq_ignore_ascii_case(username));
+    found.map(|u| load_user(root, &u.id)).transpose()
+}
+
+/// Registration: on the account service when it is reachable, otherwise a
+/// local-only account is created so the launcher stays usable offline.
+pub fn register_account(username: &str, password: &str) -> Result<UserInfo, String> {
+    use crate::remote::{self, RemoteError};
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    let username = username.trim();
+    if find_local(&root, username)?.is_some() {
+        return Err(format!("пользователь «{username}» уже существует"));
+    }
+    if password.chars().count() < MIN_ONLINE_PASSWORD_LEN {
+        return Err(format!("пароль: не короче {MIN_ONLINE_PASSWORD_LEN} символов"));
+    }
+    match remote::register(username, password) {
+        Ok(login) => create_user_with(&login, password, true),
+        Err(RemoteError::Rejected(message)) => Err(message),
+        Err(RemoteError::Offline) => create_user_with(username, password, false),
+    }
+}
+
+/// Sign-in: the account service decides when it is reachable (and the local
+/// copy of the password is refreshed); without internet the cached local
+/// password is checked instead.
+pub fn login_account(username: &str, password: &str) -> Result<UserInfo, String> {
+    use crate::remote::{self, RemoteError};
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    let username = username.trim();
+    let local = find_local(&root, username)?;
+    if matches!(&local, Some(record) if !record.online) {
+        return login(username, password);
+    }
+    match remote::login(username, password) {
+        Ok(login_name) => {
+            let record = match local {
+                Some(mut record) => {
+                    let current = record.password_hash.as_deref().unwrap_or_default();
+                    if !verify_password(password, current) {
+                        record.password_hash = Some(hash_password(password)?);
+                        save_user(&root, &record)?;
+                    }
+                    record
+                }
+                None => {
+                    let info = create_user_with(&login_name, password, true)?;
+                    load_user(&root, &info.id)?
+                }
+            };
+            set_current(&root, &record.id)?;
+            maybe_migrate(&root, &user_dir(&root, &record.id))?;
+            Ok(UserInfo::from(&record))
+        }
+        Err(RemoteError::Rejected(message)) => Err(message),
+        Err(RemoteError::Offline) if local.is_some() => login(username, password),
+        Err(RemoteError::Offline) => Err(
+            "нет подключения к интернету, а на этом компьютере такого аккаунта нет".to_string(),
+        ),
+    }
 }
 
 pub fn login(username: &str, password: &str) -> Result<UserInfo, String> {
@@ -331,6 +412,9 @@ pub fn rename_user(user_id: &str, password: &str, new_username: &str) -> Result<
         return Err(format!("пользователь «{username}» уже существует"));
     }
     let mut record = load_user(&root, user_id)?;
+    if record.online {
+        return Err("логин аккаунта NextCraft привязан к серверу и не меняется".to_string());
+    }
     let stored = record.password_hash.as_deref().unwrap_or_default();
     if !verify_password(password, stored) {
         return Err("неверный текущий пароль".to_string());
@@ -421,6 +505,19 @@ pub fn change_password(
         return Err("текущий пароль неверен".to_string());
     }
     let new_password = validate_password(new_password)?;
+    if record.online {
+        if new_password.chars().count() < MIN_ONLINE_PASSWORD_LEN {
+            return Err(format!("пароль: не короче {MIN_ONLINE_PASSWORD_LEN} символов"));
+        }
+        crate::remote::change_password(&record.username, current_password, &new_password).map_err(
+            |e| match e {
+                crate::remote::RemoteError::Rejected(message) => message,
+                crate::remote::RemoteError::Offline => {
+                    "для смены пароля нужен интернет".to_string()
+                }
+            },
+        )?;
+    }
     record.password_hash = Some(hash_password(&new_password)?);
     save_user(&root, &record)
 }
@@ -684,6 +781,29 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::env::set_var("NEXTCRAFT_DATA_DIR", tmp.path());
         (tmp, guard)
+    }
+
+    /// Talks to the real account service: `cargo test -- --ignored online_account_flow`.
+    #[test]
+    #[ignore]
+    fn online_account_flow() {
+        let name = format!("t{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let (_tmp_a, _guard_a) = setup();
+        let made = register_account(&name, "password-one").unwrap();
+        assert!(made.online);
+        assert!(register_account(&name, "password-one").is_err());
+        drop(_guard_a);
+
+        // A second computer: empty data dir, same credentials.
+        let (_tmp_b, _guard_b) = setup();
+        assert!(login_account(&name, "wrong-pass").is_err());
+        let there = login_account(&name.to_uppercase(), "password-one").unwrap();
+        assert!(there.online);
+        assert!(login(&name, "password-one").is_ok());
+        change_password(&there.id, "password-one", "password-two").unwrap();
+        assert!(login_account(&name, "password-one").is_err());
+        assert!(login_account(&name, "password-two").is_ok());
+        assert!(rename_user(&there.id, "password-two", "Другое").is_err());
     }
 
     #[test]

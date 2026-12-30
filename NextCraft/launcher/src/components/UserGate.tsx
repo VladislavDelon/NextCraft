@@ -47,7 +47,11 @@ export default function UserGate({ onAuthenticated }: Props) {
       setError('Введите имя пользователя.');
       return;
     }
-    if (effectiveMode !== 'guest' && password.length < 6) {
+    if (effectiveMode === 'create' && password.length < 8) {
+      setError('Пароль должен быть не короче 8 символов.');
+      return;
+    }
+    if (effectiveMode === 'login' && password.length < 6) {
       setError('Пароль должен быть не короче 6 символов.');
       return;
     }
@@ -81,7 +85,7 @@ export default function UserGate({ onAuthenticated }: Props) {
         </div>
         <p className="muted gate__subtitle">
           {isFirst
-            ? 'Первый запуск — создайте локальную учётную запись NextCraft. Пароли хранятся только в виде хешей на этом компьютере.'
+            ? 'Первый запуск — создайте учётную запись NextCraft. Пароли хранятся только в виде хешей.'
             : 'Войдите в свою учётную запись или продолжите как гость.'}
         </p>
 
@@ -168,6 +172,14 @@ export default function UserGate({ onAuthenticated }: Props) {
           <p className="muted gate__subtitle">
             Гостевой режим — отдельное пространство данных без пароля. Позже можно
             создать полноценную учётную запись.
+          </p>
+        )}
+
+        {effectiveMode !== 'guest' && (
+          <p className="muted gate__subtitle">
+            {effectiveMode === 'create'
+              ? 'Аккаунт создаётся на сервере NextCraft. Без интернета он будет создан только на этом компьютере.'
+              : 'Без интернета вход работает по паролю, сохранённому на этом компьютере.'}
           </p>
         )}
 

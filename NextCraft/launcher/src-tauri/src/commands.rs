@@ -1225,7 +1225,7 @@ pub fn current_local_user() -> Result<Option<crate::users::UserInfo>, String> {
 
 #[tauri::command(async)]
 pub fn create_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
-    let info = crate::users::create_user(&username, &password)?;
+    let info = crate::users::register_account(&username, &password)?;
     // First account becomes the active session automatically.
     if crate::users::current_user()?.is_none() {
         let _ = crate::users::switch_user(&info.id);
@@ -1236,7 +1236,7 @@ pub fn create_local_user(username: String, password: String) -> Result<crate::us
 
 #[tauri::command(async)]
 pub fn login_local_user(username: String, password: String) -> Result<crate::users::UserInfo, String> {
-    let info = crate::users::login(&username, &password)?;
+    let info = crate::users::login_account(&username, &password)?;
     info!("login_local_user -> {}", info.username);
     Ok(info)
 }

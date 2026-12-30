@@ -100,7 +100,8 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
   };
 
   const changePassword = async () => {
-    if (newPass.length < 6) return toastError('Новый пароль должен быть не короче 6 символов.');
+    const min = user.online ? 8 : 6;
+    if (newPass.length < min) return toastError(`Новый пароль должен быть не короче ${min} символов.`);
     if (newPass !== newPass2) return toastError('Новые пароли не совпадают.');
     if (await act(() => changeLocalPassword(user.id, curPass, newPass), 'Пароль изменён')) {
       setCurPass('');
@@ -130,7 +131,7 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
   const gameName = microsoft ?? guest?.name ?? 'Player';
   const tabs = [
     ['nick', 'Ник в игре'],
-    ...(user.isGuest ? [] : [['login', 'Логин'], ['password', 'Пароль']]),
+    ...(user.isGuest ? [] : [...(user.online ? [] : [['login', 'Логин']]), ['password', 'Пароль']]),
     ['accounts', 'Аккаунты'],
   ];
   const submit = (label: string, onClick: () => void, disabled: boolean) => (
@@ -147,7 +148,7 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
         <div>
           <h1>Аккаунт</h1>
           <p className="muted">
-            {user.username} · {user.isGuest ? 'гостевой режим' : 'локальная учётная запись'}
+            {user.username} · {user.isGuest ? 'гостевой режим' : user.online ? 'аккаунт NextCraft' : 'локальная учётная запись'}
           </p>
         </div>
       </header>
@@ -300,12 +301,28 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
                 </button>
               </div>
               <p className="muted">
-                <span className="badge badge--warn">В разработке</span> Вход и регистрация в сервисе NextCraft.
+                {user.online
+                  ? 'Этот аккаунт зарегистрирован на сервере NextCraft: на другом компьютере входите с тем же логином и паролем.'
+                  : 'Этот аккаунт существует только на этом компьютере.'}
               </p>
             </div>
           )}
         </div>
       </section>
+
+      <SectionCard
+        title="Облачное хранилище"
+        description="Миры и сборки будут храниться в облаке и доступны на любом компьютере после входа в аккаунт."
+      >
+        <div className="settings-row">
+          <span>
+            <span className="badge badge--warn">В разработке</span> Платная функция
+          </span>
+          <button type="button" className="button button--ghost button--sm" disabled>
+            Подключить
+          </button>
+        </div>
+      </SectionCard>
 
       <SectionCard title="Каталог скинов" description="Нажмите на скин, чтобы примерить его, затем «Надеть».">
         <SkinMarket

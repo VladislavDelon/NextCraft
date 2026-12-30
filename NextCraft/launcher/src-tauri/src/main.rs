@@ -26,6 +26,7 @@ mod mods;
 mod neoforge;
 mod paths;
 mod procutil;
+mod remote;
 mod sessions;
 mod system;
 mod users;

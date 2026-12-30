@@ -522,6 +522,8 @@ export interface UserInfo {
   username: string;
   isGuest: boolean;
   createdAt: string;
+  /** Registered on the NextCraft account service (not only on this PC). */
+  online: boolean;
 }
 
 export interface SystemInfo {
