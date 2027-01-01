@@ -835,6 +835,107 @@ pub fn create_instance_from_modpack(
     Ok(instance)
 }
 
+/// Searches the public Modrinth modpack catalog — the «Каталог» section in
+/// «Моды и сборки». `loader` is a Modrinth loader slug ("neoforge"/"fabric");
+/// "any" or an empty value disables the loader filter.
+#[tauri::command(async)]
+pub fn modpack_catalog_search(
+    query: String,
+    minecraft_version: Option<String>,
+    loader: Option<String>,
+    sort: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<crate::modrinth::ModrinthSearchResult, String> {
+    let client = http_agent();
+    let result = crate::modrinth::catalog_search(
+        &client,
+        &crate::modrinth::CatalogQuery {
+            project_type: "modpack",
+            query,
+            minecraft_version: minecraft_version
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty() && v != "any"),
+            loader: loader
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && l != "any"),
+            category: None,
+            sort: sort.unwrap_or_else(|| "relevance".to_string()),
+            limit: limit.unwrap_or(24),
+            offset: offset.unwrap_or(0),
+        },
+    )?;
+    info!("modpack_catalog_search -> {} hits", result.hits.len());
+    Ok(result)
+}
+
+/// Downloads a Modrinth modpack (.mrpack) and imports it into the local
+/// modpack store. Picks the newest version compatible with the given
+/// Minecraft version and loader slug; falls back to the newest version
+/// overall when either filter is empty.
+#[tauri::command(async)]
+pub fn download_modrinth_modpack(
+    project_id: String,
+    minecraft_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Modpack, String> {
+    let client = http_agent();
+    let mc = minecraft_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "any");
+    let loader_slug = loader
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "any");
+    let versions = match (mc, loader_slug) {
+        (Some(mc), Some(loader)) => {
+            crate::modrinth::project_versions(&client, &project_id, mc, loader)?
+        }
+        _ => crate::modrinth::project_all_versions(&client, &project_id)?,
+    };
+    let version = versions
+        .into_iter()
+        .next()
+        .ok_or_else(|| "no compatible modpack version found".to_string())?;
+    let file = version
+        .files
+        .iter()
+        .find(|f| f.filename.ends_with(".mrpack"))
+        .or(version.files.first())
+        .ok_or_else(|| "modpack version has no files".to_string())?;
+    if !crate::modrinth::is_allowed_download_url(&file.url) {
+        return Err(format!("download url is not on the allowlist: {}", file.url));
+    }
+    let root = data_root()?;
+    let dir = root.join("modpacks").join("downloads");
+    fs::create_dir_all(&dir)
+        .map_err(|error| format!("failed to create {}: {error}", dir.display()))?;
+    let name = file.filename.replace(['/', '\\'], "_");
+    let dest = dir.join(format!("{}-{name}", version.id));
+    let sha1 = file
+        .hashes
+        .as_ref()
+        .and_then(|hashes| hashes.sha1.clone())
+        .unwrap_or_default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    crate::download::download_to_path(
+        &client,
+        &file.url,
+        &dest,
+        &sha1,
+        file.size.unwrap_or(0),
+        &cancel,
+        &|_| {},
+    )?;
+    let pack = modpacks::import_mrpack(&root, &dest)?;
+    info!(
+        "download_modrinth_modpack -> {} ({}) version {}",
+        pack.id, pack.name, version.version_number
+    );
+    Ok(pack)
+}
+
 /// Opens the newest crash report for the instance, if one exists.
 #[tauri::command(async)]
 pub fn read_game_log(

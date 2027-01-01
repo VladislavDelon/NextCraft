@@ -326,6 +326,36 @@ export function createInstanceFromModpack(modpackId: string, name: string): Prom
   });
 }
 
+export function modpackCatalogSearch(
+  query: string,
+  minecraftVersion: string | null,
+  loader: string | null,
+  sort = 'relevance',
+  limit = 24,
+  offset = 0,
+): Promise<ModrinthSearchResult> {
+  return invoke<ModrinthSearchResult>('modpack_catalog_search', {
+    query,
+    minecraftVersion,
+    loader,
+    sort,
+    limit,
+    offset,
+  });
+}
+
+export function downloadModrinthModpack(
+  projectId: string,
+  minecraftVersion: string | null,
+  loader: string | null,
+): Promise<Modpack> {
+  return invoke<Modpack>('download_modrinth_modpack', {
+    projectId,
+    minecraftVersion,
+    loader,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Guest profile + NextCraft Engine (Stage L9)
 // ---------------------------------------------------------------------------

@@ -245,6 +245,8 @@ fn main() {
             commands::system_info,
             commands::recommended_memory_mb,
             commands::mod_catalog_search,
+            commands::modpack_catalog_search,
+            commands::download_modrinth_modpack,
             commands::modrinth_project_versions_all,
             commands::mod_install_preview,
             commands::run_system_diagnostics,

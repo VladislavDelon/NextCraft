@@ -16,6 +16,17 @@ const LOADER_LABELS: Record<string, string> = {
   fabric: 'Fabric',
 };
 
+const CATALOG_VERSIONS = [
+  '1.21.8', '1.21.7', '1.21.6', '1.21.5', '1.21.4', '1.21.3', '1.21.2',
+  '1.21.1', '1.21', '1.20.6', '1.20.5', '1.20.4', '1.20.3', '1.20.2', '1.20.1',
+];
+
+function fmtDownloads(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
 export default function ModpacksPage({
   onInstanceCreated,
   bare = false,
@@ -44,6 +55,15 @@ export default function ModpacksPage({
   const [modQuery, setModQuery] = useState('');
   const [modHits, setModHits] = useState<ModrinthSearchHit[] | null>(null);
   const [modVersions, setModVersions] = useState<{ project: ModrinthSearchHit; versions: ModrinthVersion[] } | null>(null);
+
+  // Modrinth modpack catalog
+  const [catQuery, setCatQuery] = useState('');
+  const [catMc, setCatMc] = useState('1.21.1');
+  const [catLoader, setCatLoader] = useState<'any' | 'neoforge' | 'fabric' | 'vanilla'>('any');
+  const [catSort, setCatSort] = useState('relevance');
+  const [catHits, setCatHits] = useState<ModrinthSearchHit[] | null>(null);
+  const [catBusy, setCatBusy] = useState(false);
+  const [catInstalling, setCatInstalling] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     api.listModpacks().then(setPacks).catch((err) => setError(String(err)));
@@ -180,6 +200,39 @@ export default function ModpacksPage({
     }
   };
 
+  const searchCatalog = async () => {
+    setError(null);
+    setCatBusy(true);
+    try {
+      const res = await api.modpackCatalogSearch(catQuery.trim(), catMc || null, catLoader, catSort, 24, 0);
+      setCatHits(res.hits);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setCatBusy(false);
+    }
+  };
+
+  const installCatalogPack = async (hit: ModrinthSearchHit) => {
+    setError(null);
+    setNotice(null);
+    setCatInstalling(hit.projectId);
+    try {
+      const pack = await api.downloadModrinthModpack(
+        hit.projectId,
+        catMc || null,
+        catLoader === 'any' ? null : catLoader,
+      );
+      setNotice(`Сборка «${pack.name}» загружена — создайте конфигурацию или установите её в существующую.`);
+      refresh();
+      openDetail(pack.id);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setCatInstalling(null);
+    }
+  };
+
   const jobId = installJob?.status === 'running' ? installJob.job_id : null;
   useEffect(() => {
     if (!jobId) return;
@@ -286,6 +339,78 @@ export default function ModpacksPage({
         </div>
       )}
 
+      <div className="panel">
+        <h2 style={{ margin: '0 0 4px' }}>Каталог Modrinth</h2>
+        <p className="muted" style={{ margin: '0 0 12px' }}>
+          Готовые сборки из каталога — скачивание импортирует .mrpack, затем создайте конфигурацию из сборки.
+        </p>
+        <div className="install-actions" style={{ flexWrap: 'wrap' }}>
+          <input
+            className="input"
+            style={{ minWidth: '220px', flex: '1 1 220px' }}
+            placeholder="Поиск сборок…"
+            value={catQuery}
+            onChange={(e) => setCatQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && searchCatalog()}
+          />
+          <select className="select" value={catMc} onChange={(e) => setCatMc(e.target.value)}>
+            <option value="">Minecraft: любая</option>
+            {CATALOG_VERSIONS.map((v) => (
+              <option key={v} value={v}>{v}</option>
+            ))}
+          </select>
+          <select className="select" value={catLoader} onChange={(e) => setCatLoader(e.target.value as typeof catLoader)}>
+            <option value="any">Любой загрузчик</option>
+            <option value="neoforge">NeoForge</option>
+            <option value="fabric">Fabric</option>
+            <option value="vanilla">Vanilla</option>
+          </select>
+          <select className="select" value={catSort} onChange={(e) => setCatSort(e.target.value)}>
+            <option value="relevance">По релевантности</option>
+            <option value="downloads">По загрузкам</option>
+            <option value="newest">Новые</option>
+            <option value="updated">Обновлённые</option>
+          </select>
+          <button type="button" className="button button--primary" onClick={searchCatalog} disabled={catBusy}>
+            {catBusy ? 'Поиск…' : 'Найти'}
+          </button>
+        </div>
+        {catHits !== null && catHits.length === 0 && <p className="muted">Ничего не найдено — попробуйте другую версию или загрузчик.</p>}
+        {catHits !== null && catHits.length > 0 && (
+          <div className="card-grid" style={{ marginTop: '12px' }}>
+            {catHits.map((hit) => (
+              <div key={hit.projectId} className="card instance-card">
+                <div className="instance-card__top">
+                  {hit.iconUrl ? (
+                    <img src={hit.iconUrl} alt="" width={40} height={40} style={{ borderRadius: '8px' }} />
+                  ) : (
+                    <div style={{ width: 40, height: 40, borderRadius: 8, background: 'var(--bg-soft)' }} />
+                  )}
+                  <div>
+                    <div className="instance-card__title">{hit.title}</div>
+                    <div className="muted">
+                      {hit.author ?? 'unknown'} · {fmtDownloads(hit.downloads)} загрузок
+                    </div>
+                  </div>
+                </div>
+                <p className="muted instance-card__desc">{hit.description ?? ''}</p>
+                <div className="instance-card__actions">
+                  <button
+                    type="button"
+                    className="button button--primary button--sm"
+                    disabled={catInstalling === hit.projectId}
+                    onClick={() => installCatalogPack(hit)}
+                  >
+                    {catInstalling === hit.projectId ? 'Скачивание…' : 'Скачать сборку'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <h2>Мои сборки</h2>
       {packs === null && !error && <p className="muted">Загрузка…</p>}
       {packs !== null && packs.length === 0 && (
         <p className="muted">Сборок пока нет. Создайте новую или импортируйте .mrpack.</p>
