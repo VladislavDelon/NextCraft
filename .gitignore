@@ -11,3 +11,7 @@ crash-reports/
 *.dylib
 .idea/
 .vscode/
+checkwin.ps1
+uia.ps1
+winop.ps1
+wins.ps1
