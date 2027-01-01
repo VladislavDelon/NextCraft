@@ -829,6 +829,18 @@ impl LaunchManager {
             if let Err(error) = crate::extras::apply_skin(&plan.cwd, &user_root) {
                 tracing::warn!("{error}");
             }
+            if let Err(error) = crate::extras::apply_skin_model(&plan.cwd, &user_root) {
+                tracing::warn!("{error}");
+            }
+            if matches!(instance.loader_type, Some(LoaderType::NeoForge)) {
+                if let Err(error) = crate::extras::apply_skin_mod(&plan.cwd) {
+                    tracing::warn!("{error}");
+                }
+            }
+        }
+        // A broken branding pack must not stop the game from starting.
+        if let Err(error) = crate::extras::apply_menu(&plan.cwd) {
+            tracing::warn!("{error}");
         }
         if let Some(world) = quick_play_world.map(str::trim).filter(|w| !w.is_empty()) {
             plan.args.push("--quickPlaySingleplayer".to_string());
@@ -1130,6 +1142,7 @@ fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
             guard.pid,
             guard.exit_code.map(|code| code as i64),
         );
+        crate::users::sync_account_data();
         let state_path = guard.state_path.clone();
         drop(guard);
         // Clear the persisted PID record so a later launcher start does not

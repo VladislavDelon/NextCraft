@@ -14,6 +14,10 @@ export interface UiPrefs {
   winter: boolean;
   /** Falling snow on every page (independent of `winter`). */
   snowfall: boolean;
+  /** The user toggled the snow switch themselves; absent = follow the season. */
+  snowfallManual?: boolean;
+  /** Internal: snowfall defaults migration was applied. */
+  snowV?: number;
   /** Snowflake size, 1 (tiny dots) .. 5 (large snowflakes). */
   snowSize: number;
   /** Background music from `data/music`. */
@@ -23,6 +27,8 @@ export interface UiPrefs {
   musicMode: 'sequence' | 'repeat' | 'shuffle';
   /** File name of the selected track (used by `repeat` and as the first track). */
   musicTrack: string;
+  /** Internal: version of the music defaults already applied to these prefs. */
+  musicV?: number;
   theme: 'dark' | 'light' | 'system';
   /** Hex color, `#rrggbb`. */
   accent: string;
@@ -66,7 +72,7 @@ const DEFAULTS: UiPrefs = {
   snowSize: 2,
   music: true,
   musicVolume: 35,
-  musicMode: 'sequence',
+  musicMode: 'shuffle',
   musicTrack: '',
   theme: 'dark',
   accent: ACCENTS[0].color,
@@ -74,9 +80,29 @@ const DEFAULTS: UiPrefs = {
 };
 const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
 
+/** December–February: snow is on unless the user toggled it themselves. */
+const WINTER_MONTHS = [11, 0, 1];
+
 export function loadUiPrefs(): UiPrefs {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<UiPrefs>;
+    const prefs: UiPrefs = { ...DEFAULTS, ...raw };
+    // One-time upgrade: shuffled order without repeats is now the default.
+    if (raw.musicV !== 2) {
+      if (prefs.musicMode === 'sequence') prefs.musicMode = 'shuffle';
+      prefs.musicV = 2;
+      localStorage.setItem(KEY, JSON.stringify(prefs));
+    }
+    // Snow follows the season until the user picks on/off explicitly. An
+    // explicit "on" from older builds counts as a manual choice; a saved
+    // "off" is indistinguishable from the old default and goes back to auto.
+    if (raw.snowV !== 1) {
+      prefs.snowfallManual = raw.snowfall === true;
+      prefs.snowV = 1;
+      localStorage.setItem(KEY, JSON.stringify(prefs));
+    }
+    if (!prefs.snowfallManual) prefs.snowfall = WINTER_MONTHS.includes(new Date().getMonth());
+    return prefs;
   } catch {
     return DEFAULTS;
   }

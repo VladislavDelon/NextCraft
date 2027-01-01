@@ -17,6 +17,8 @@ let objectUrl = '';
 let loading = false;
 let failures = 0;
 let waitingForGesture = false;
+/** Shuffled tracks still to play in the current round (shuffle mode). */
+let deck: string[] = [];
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((fn) => fn());
@@ -40,14 +42,37 @@ export async function refreshTracks(): Promise<MusicTrack[]> {
   return tracks;
 }
 
+/** First track of a session: the user's pick, else the «Ночь»/«Night» theme, else the first file. */
+function startTrack(): string {
+  const prefs = loadUiPrefs();
+  if (prefs.musicTrack && tracks.some((t) => t.file === prefs.musicTrack)) return prefs.musicTrack;
+  const night = tracks.find((t) => /ночь|night/i.test(t.name));
+  return (night ?? tracks[0]).file;
+}
+
+/** Next file from the shuffled deck; rebuilds it when the round is over. */
+function pickDeckNext(): string {
+  const valid = new Set(tracks.map((t) => t.file));
+  while (deck.length > 0 && (deck[0] === current || !valid.has(deck[0]))) deck.shift();
+  if (deck.length === 0) {
+    const rest = tracks.map((t) => t.file).filter((f) => f !== current);
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [rest[i], rest[j]] = [rest[j], rest[i]];
+    }
+    deck = rest;
+  }
+  return deck.shift() ?? current;
+}
+
 function pickNext(forward: boolean): string {
   if (tracks.length === 0) return '';
   const { musicMode } = loadUiPrefs();
   const index = tracks.findIndex((t) => t.file === current);
   if (musicMode === 'shuffle' && tracks.length > 1) {
-    let next = index;
-    while (next === index) next = Math.floor(Math.random() * tracks.length);
-    return tracks[next].file;
+    if (forward) return pickDeckNext();
+    const prev = index < 0 ? 0 : index - 1;
+    return tracks[(prev + tracks.length) % tracks.length].file;
   }
   const step = forward ? 1 : -1;
   return tracks[(index + step + tracks.length) % tracks.length].file;
@@ -101,7 +126,7 @@ async function sync() {
   }
   if (tracks.length === 0) await refreshTracks();
   if (tracks.length === 0) return;
-  const wanted = tracks.some((t) => t.file === prefs.musicTrack) ? prefs.musicTrack : tracks[0].file;
+  const wanted = startTrack();
   if (!audio.src || (prefs.musicMode === 'repeat' && wanted !== current)) {
     await play(wanted);
   } else if (audio.paused && !loading) {

@@ -496,6 +496,7 @@ impl EngineManager {
                             status.code().map(|c| c as i64),
                         );
                     }
+                    crate::users::sync_account_data();
                     map.remove(world);
                 }
                 _ => {}
@@ -560,6 +561,7 @@ impl EngineManager {
                         status.and_then(|s| s.code()).map(|c| c as i64),
                     );
                 }
+                crate::users::sync_account_data();
                 map.remove(&name);
                 Ok(true)
             }

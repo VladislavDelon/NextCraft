@@ -1,4 +1,4 @@
-import { setPlayerSkin } from './api';
+import { playerSkin, setPlayerSkin } from './api';
 
 /** Local skin storage. The skin is shown in the launcher only for now. */
 const DEFAULT_SKIN = '/art/skin-miner.png';
@@ -33,6 +33,20 @@ export async function syncSkin(userId: string): Promise<void> {
   if (!saved) return;
   const data = atob((await toModernPng(saved)).split(',')[1]);
   await setPlayerSkin(Array.from(data, (c) => c.charCodeAt(0)));
+}
+
+/** Stores a skin PNG (bytes) as the user's skin — used for server-side updates. */
+export function adoptSkin(userId: string, png: number[]): void {
+  let binary = '';
+  for (const byte of png) binary += String.fromCharCode(byte);
+  saveSkin(userId, `data:image/png;base64,${btoa(binary)}`);
+}
+
+/** Adopts the skin pulled from the account service when there is none locally. */
+export async function pullSkin(userId: string): Promise<void> {
+  if (localStorage.getItem(key(userId))) return;
+  const png = await playerSkin();
+  if (png?.length) adoptSkin(userId, png);
 }
 
 export function saveSkin(userId: string, skin: string): void {

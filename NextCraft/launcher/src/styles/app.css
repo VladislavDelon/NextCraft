@@ -210,7 +210,7 @@ select {
 }
 
 .main {
-  padding: 10px 14px 20px;
+  padding: 0 14px 20px;
   overflow: auto;
   min-width: 0;
   height: 100vh;
@@ -218,7 +218,7 @@ select {
 }
 
 .backend-error {
-  margin-bottom: 16px;
+  margin: 14px 0 8px;
   padding: 10px 14px;
   border: 1px solid rgba(248, 113, 113, 0.4);
   background: var(--danger-soft);
@@ -240,6 +240,12 @@ select {
 
 .page > * {
   flex-shrink: 0;
+}
+
+/* The top gap lives inside .page, not on .main: keeping .page's box flush with
+   the scrollport lets sticky bars rise all the way to the top edge. */
+.page > :first-child {
+  margin-top: 14px;
 }
 
 .page--narrow {
@@ -1702,7 +1708,7 @@ select {
   }
 
   .main {
-    padding: 18px;
+    padding: 0 18px 18px;
     overflow: auto;
   }
 

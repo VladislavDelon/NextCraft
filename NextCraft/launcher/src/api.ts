@@ -486,6 +486,21 @@ export function deleteLocalUser(userId: string, confirmUsername: string): Promis
   return invoke<void>('delete_local_user', { userId, confirmUsername });
 }
 
+export function setSkinModel(userId: string, model: 'steve' | 'alex'): Promise<UserInfo> {
+  return invoke<UserInfo>('set_skin_model', { userId, model });
+}
+
+/** Pushes pending account data (skin, playtime) and pulls server-side changes.
+ *  Resolves `true` when the server copy replaced the local skin file. */
+export function syncAccount(): Promise<boolean> {
+  return invoke<boolean>('sync_account');
+}
+
+/** PNG bytes of the active user's skin file, when present. */
+export function playerSkin(): Promise<number[] | null> {
+  return invoke<number[] | null>('player_skin');
+}
+
 export function deleteAccountEverywhere(userId: string, password: string): Promise<void> {
   return invoke<void>('delete_account_everywhere', { userId, password });
 }

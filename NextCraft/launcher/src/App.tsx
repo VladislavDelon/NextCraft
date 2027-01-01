@@ -3,13 +3,15 @@ import AppLayout from './layouts/AppLayout';
 import UserGate from './components/UserGate';
 import Logo from './components/Logo';
 import UpdateBanner from './components/UpdateBanner';
-import { syncSkin } from './skin';
+import { adoptSkin, pullSkin, syncSkin } from './skin';
 import {
   authStatus,
   currentLocalUser,
   getAppInfo,
   getDataDir,
   guestProfile,
+  playerSkin,
+  syncAccount,
 } from './api';
 import type {
   AppInfo,
@@ -99,7 +101,18 @@ export default function App() {
   useEffect(() => {
     if (!localUser) return;
     refreshAuth();
-    syncSkin(localUser.id).catch(() => {});
+    syncSkin(localUser.id)
+      .catch(() => {})
+      .then(() => syncAccount())
+      .catch(() => false)
+      .then((skinUpdated) =>
+        skinUpdated
+          ? playerSkin().then((png) => {
+              if (png?.length) adoptSkin(localUser.id, png);
+            })
+          : pullSkin(localUser.id),
+      )
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localUser?.id]);
 

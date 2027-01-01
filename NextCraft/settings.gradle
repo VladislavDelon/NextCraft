@@ -10,3 +10,5 @@ include 'java-bridge'
 project(':java-bridge').projectDir = file('bridge/java-bridge')
 include 'neoforge'
 project(':neoforge').projectDir = file('compatibility/neoforge')
+include 'skinmodel'
+project(':skinmodel').projectDir = file('compatibility/skinmodel')

@@ -991,7 +991,7 @@ function MusicSettings() {
             disabled={!tracks || tracks.length === 0}
             onChange={(e) => update({ musicTrack: e.target.value })}
           >
-            <option value="">Первый по списку</option>
+            <option value="">Авто (ночной трек, иначе первый)</option>
             {(tracks ?? []).map((t) => (
               <option key={t.file} value={t.file}>
                 {t.name}
@@ -1086,13 +1086,13 @@ function AppearanceSettings() {
           <input type="checkbox" className="switch" checked={prefs.winter} onChange={(e) => update({ winter: e.target.checked })} />
         </label>
         <label className="settings-row">
-          <span>Падающий снег на всех страницах (работает и без зимней темы)</span>
+          <span>Падающий снег на всех страницах (по умолчанию включён зимой, декабрь–февраль)</span>
           <input
             type="checkbox"
             className="switch"
             checked={prefs.snowfall}
             disabled={prefs.motion !== 'on'}
-            onChange={(e) => update({ snowfall: e.target.checked })}
+            onChange={(e) => update({ snowfall: e.target.checked, snowfallManual: true })}
           />
         </label>
         <label className="settings-row">

@@ -13,36 +13,119 @@ pub enum RemoteError {
     Rejected(String),
 }
 
-fn post(path: &str, body: Value) -> Result<Value, RemoteError> {
-    let agent = ureq::AgentBuilder::new()
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
-        .build();
-    match agent.post(&format!("{API_URL}{path}")).send_json(body) {
+        .build()
+}
+
+fn bearer(request: ureq::Request, token: Option<&str>) -> ureq::Request {
+    match token {
+        Some(token) => request.set("Authorization", &format!("Bearer {token}")),
+        None => request,
+    }
+}
+
+fn rejected(resp: ureq::Response) -> RemoteError {
+    let message = resp
+        .into_json::<Value>()
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| "сервер вернул ошибку".to_string());
+    RemoteError::Rejected(message)
+}
+
+fn post(path: &str, body: Value) -> Result<Value, RemoteError> {
+    post_with(path, body, None)
+}
+
+fn post_with(path: &str, body: Value, token: Option<&str>) -> Result<Value, RemoteError> {
+    let request = bearer(agent().post(&format!("{API_URL}{path}")), token);
+    match request.send_json(body) {
         Ok(resp) => resp.into_json().map_err(|_| RemoteError::Offline),
-        Err(ureq::Error::Status(_, resp)) => {
-            let message = resp
-                .into_json::<Value>()
-                .ok()
-                .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| "сервер вернул ошибку".to_string());
-            Err(RemoteError::Rejected(message))
-        }
+        Err(ureq::Error::Status(_, resp)) => Err(rejected(resp)),
         Err(_) => Err(RemoteError::Offline),
     }
 }
 
-/// Registers an account; returns the login exactly as the server stored it.
-pub fn register(login: &str, password: &str) -> Result<String, RemoteError> {
-    post("/api/register", json!({ "login": login, "password": password })).map(|v| {
-        v.get("login").and_then(Value::as_str).unwrap_or(login).to_string()
-    })
+/// What the account service returns after a successful sign-in or registration.
+pub struct Session {
+    /// The login exactly as the server stored it.
+    pub login: String,
+    pub token: String,
+    pub skin_model: String,
 }
 
-pub fn login(login: &str, password: &str) -> Result<String, RemoteError> {
-    post("/api/login", json!({ "login": login, "password": password })).map(|v| {
-        v.get("login").and_then(Value::as_str).unwrap_or(login).to_string()
-    })
+fn session(value: &Value, login: &str) -> Session {
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    Session {
+        login: text("login").unwrap_or(login).to_string(),
+        token: text("token").unwrap_or_default().to_string(),
+        skin_model: match text("skinModel") {
+            Some("alex") => "alex".to_string(),
+            _ => "steve".to_string(),
+        },
+    }
+}
+
+pub fn register(login: &str, password: &str) -> Result<Session, RemoteError> {
+    post("/api/register", json!({ "login": login, "password": password })).map(|v| session(&v, login))
+}
+
+pub fn login(login: &str, password: &str) -> Result<Session, RemoteError> {
+    post("/api/login", json!({ "login": login, "password": password })).map(|v| session(&v, login))
+}
+
+pub fn set_skin_model(token: &str, model: &str) -> Result<(), RemoteError> {
+    post_with("/api/skin-model", json!({ "model": model }), Some(token)).map(|_| ())
+}
+
+/// Uploads the player's skin PNG to the account.
+pub fn upload_skin(token: &str, png: &[u8]) -> Result<(), RemoteError> {
+    let request = bearer(agent().put(&format!("{API_URL}/api/skin")), Some(token))
+        .set("Content-Type", "image/png");
+    match request.send_bytes(png) {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(_, resp)) => Err(rejected(resp)),
+        Err(_) => Err(RemoteError::Offline),
+    }
+}
+
+/// Downloads the skin stored on the account. `Ok(None)` when there is none.
+pub fn download_skin(token: &str) -> Result<Option<Vec<u8>>, RemoteError> {
+    let request = bearer(agent().get(&format!("{API_URL}/api/skin")), Some(token));
+    match request.call() {
+        Ok(resp) => {
+            let mut bytes = Vec::new();
+            use std::io::Read;
+            resp.into_reader()
+                .read_to_end(&mut bytes)
+                .map(|_| Some(bytes))
+                .map_err(|_| RemoteError::Offline)
+        }
+        Err(ureq::Error::Status(404, _)) => Ok(None),
+        Err(ureq::Error::Status(_, resp)) => Err(rejected(resp)),
+        Err(_) => Err(RemoteError::Offline),
+    }
+}
+
+/// Removes the skin stored on the account. Kept for the future "remove skin"
+/// action; the launcher UI only replaces skins for now.
+#[allow(dead_code)]
+pub fn delete_skin(token: &str) -> Result<(), RemoteError> {
+    let request = bearer(agent().delete(&format!("{API_URL}/api/skin")), Some(token));
+    match request.call() {
+        Ok(_) => Ok(()),
+        Err(ureq::Error::Status(_, resp)) => Err(rejected(resp)),
+        Err(_) => Err(RemoteError::Offline),
+    }
+}
+
+/// Sends playtime deltas; each entry is `{ ref, name, seconds }` and adds to the
+/// stored total for the account.
+pub fn report_playtime(token: &str, entries: Value) -> Result<(), RemoteError> {
+    post_with("/api/playtime", entries, Some(token)).map(|_| ())
 }
 
 pub fn delete_account(login: &str, password: &str) -> Result<(), RemoteError> {

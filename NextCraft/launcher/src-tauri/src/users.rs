@@ -58,6 +58,36 @@ pub struct UserRecord {
     /// cached locally so the account can sign in without internet).
     #[serde(default)]
     pub online: bool,
+    /// Player model of the skin: `steve` (4 px arms) or `alex` (3 px arms).
+    #[serde(default = "default_skin_model")]
+    pub skin_model: String,
+    /// Session token of the account service (online accounts only).
+    #[serde(default)]
+    pub token: Option<String>,
+    /// The model was changed while the service was unreachable and still has to be uploaded.
+    #[serde(default)]
+    pub skin_dirty: bool,
+    /// The skin image changed locally and still has to be uploaded.
+    #[serde(default)]
+    pub skin_image_dirty: bool,
+}
+
+fn default_skin_model() -> String {
+    "steve".to_string()
+}
+
+pub fn valid_skin_model(model: &str) -> bool {
+    matches!(model, "steve" | "alex")
+}
+
+/// Skin model of the user owning `user_root` (defaults to `steve`).
+pub fn skin_model_of(user_root: &Path) -> String {
+    fs::read(user_root.join("user.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<UserRecord>(&bytes).ok())
+        .map(|record| record.skin_model)
+        .filter(|model| valid_skin_model(model))
+        .unwrap_or_else(default_skin_model)
 }
 
 /// Public view — never exposes the password hash.
@@ -69,6 +99,7 @@ pub struct UserInfo {
     pub is_guest: bool,
     pub created_at: String,
     pub online: bool,
+    pub skin_model: String,
 }
 
 impl From<&UserRecord> for UserInfo {
@@ -79,6 +110,7 @@ impl From<&UserRecord> for UserInfo {
             is_guest: u.is_guest,
             created_at: u.created_at.clone(),
             online: u.online,
+            skin_model: u.skin_model.clone(),
         }
     }
 }
@@ -225,7 +257,16 @@ fn guest_record() -> UserRecord {
         password_hash: None,
         has_microsoft_auth: false,
         online: false,
+        skin_model: default_skin_model(),
+        token: None,
+        skin_dirty: false,
+        skin_image_dirty: false,
     }
+}
+
+/// The guest record as stored on disk (it keeps the chosen skin model).
+fn guest_stored(data_root: &Path) -> UserRecord {
+    load_user(data_root, GUEST_ID).unwrap_or_else(|_| guest_record())
 }
 
 /// Ensures the guest account exists on disk.
@@ -251,7 +292,7 @@ pub fn list_users() -> Result<Vec<UserInfo>, String> {
             }
             let id = entry.file_name().to_string_lossy().to_string();
             if id == GUEST_ID {
-                out.push(UserInfo::from(&guest_record()));
+                out.push(UserInfo::from(&guest_stored(&root)));
                 continue;
             }
             if let Ok(user) = load_user(&root, &id) {
@@ -273,6 +314,7 @@ pub fn needs_setup() -> Result<bool, String> {
     Ok(list_users()?.iter().all(|u| u.is_guest))
 }
 
+#[allow(dead_code)]
 pub fn create_user(username: &str, password: &str) -> Result<UserInfo, String> {
     create_user_with(username, password, false)
 }
@@ -298,6 +340,10 @@ fn create_user_with(username: &str, password: &str, online: bool) -> Result<User
         password_hash: Some(hash_password(&password)?),
         has_microsoft_auth: false,
         online,
+        skin_model: default_skin_model(),
+        token: None,
+        skin_dirty: false,
+        skin_image_dirty: false,
     };
     save_user(&root, &record)?;
     ensure_user_dirs(&user_dir(&root, &id))?;
@@ -327,7 +373,14 @@ pub fn register_account(username: &str, password: &str) -> Result<UserInfo, Stri
         return Err(format!("пароль: не короче {MIN_ONLINE_PASSWORD_LEN} символов"));
     }
     match remote::register(username, password) {
-        Ok(login) => create_user_with(&login, password, true),
+        Ok(session) => {
+            let info = create_user_with(&session.login, password, true)?;
+            let mut record = load_user(&root, &info.id)?;
+            record.token = Some(session.token).filter(|t| !t.is_empty());
+            record.skin_model = session.skin_model;
+            save_user(&root, &record)?;
+            Ok(UserInfo::from(&record))
+        }
         Err(RemoteError::Rejected(message)) => Err(message),
         Err(RemoteError::Offline) => create_user_with(username, password, false),
     }
@@ -346,23 +399,33 @@ pub fn login_account(username: &str, password: &str) -> Result<UserInfo, String>
         return login(username, password);
     }
     match remote::login(username, password) {
-        Ok(login_name) => {
-            let record = match local {
+        Ok(session) => {
+            let mut record = match local {
                 Some(mut record) => {
                     let current = record.password_hash.as_deref().unwrap_or_default();
                     if !verify_password(password, current) {
                         record.password_hash = Some(hash_password(password)?);
-                        save_user(&root, &record)?;
                     }
                     record
                 }
                 None => {
-                    let info = create_user_with(&login_name, password, true)?;
+                    let info = create_user_with(&session.login, password, true)?;
                     load_user(&root, &info.id)?
                 }
             };
+            record.token = Some(session.token.clone()).filter(|t| !t.is_empty());
+            // A model changed offline wins and is uploaded now; otherwise the server's value is used.
+            if record.skin_dirty && record.token.is_some() {
+                if remote::set_skin_model(&session.token, &record.skin_model).is_ok() {
+                    record.skin_dirty = false;
+                }
+            } else {
+                record.skin_model = session.skin_model;
+            }
+            save_user(&root, &record)?;
             set_current(&root, &record.id)?;
             maybe_migrate(&root, &user_dir(&root, &record.id))?;
+            sync_account_data();
             Ok(UserInfo::from(&record))
         }
         Err(RemoteError::Rejected(message)) => Err(message),
@@ -433,10 +496,167 @@ pub fn login_guest() -> Result<UserInfo, String> {
     Ok(UserInfo::from(&guest_record()))
 }
 
+/// Stores the skin model of an account; online accounts also tell the service (or
+/// remember to do it at the next sign-in when there is no connection).
+pub fn set_skin_model(user_id: &str, model: &str) -> Result<UserInfo, String> {
+    if !valid_skin_model(model) {
+        return Err("форма скина: steve или alex".to_string());
+    }
+    let root = paths::data_root()?;
+    ensure_guest(&root)?;
+    let mut record = load_user(&root, user_id)?;
+    record.skin_model = model.to_string();
+    record.skin_dirty = false;
+    if record.online {
+        let uploaded = record
+            .token
+            .as_deref()
+            .map(|token| crate::remote::set_skin_model(token, model).is_ok())
+            .unwrap_or(false);
+        record.skin_dirty = !uploaded;
+    }
+    save_user(&root, &record)?;
+    Ok(UserInfo::from(&record))
+}
+
 pub fn logout() -> Result<(), String> {
     let root = paths::data_root()?;
     let _ = fs::remove_file(current_file(&root));
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Account sync (best-effort, online accounts only)
+// ---------------------------------------------------------------------------
+
+const MAX_SKIN_BYTES: usize = 256 * 1024;
+const PLAYTIME_SYNC_FILE: &str = "stats/playtime-sync.json";
+const MAX_PLAYTIME_DELTA: u64 = 31_536_000;
+
+/// Pushes pending account data (skin image, playtime) and pulls a skin that is
+/// only on the server. Never fails — this must not block login or gameplay.
+/// Returns `true` when the server copy replaced the local skin file.
+pub fn sync_account_data() -> bool {
+    let Ok(data) = paths::data_root() else { return false };
+    let Ok(Some(info)) = current_user() else { return false };
+    if info.is_guest {
+        return false;
+    }
+    let Ok(mut record) = load_user(&data, &info.id) else { return false };
+    if !record.online || record.token.as_deref().unwrap_or("").is_empty() {
+        return false;
+    }
+    let user_root = user_dir(&data, &info.id);
+    let skin_updated = sync_skin_image(&user_root, &mut record);
+    sync_playtime(&user_root, &record);
+    let _ = save_user(&data, &record);
+    skin_updated
+}
+
+/// Called after the skin file was written locally: marks it dirty and uploads
+/// it right away. Best-effort.
+pub fn on_skin_image_changed() {
+    let Ok(data) = paths::data_root() else { return };
+    let Ok(Some(info)) = current_user() else { return };
+    let Ok(mut record) = load_user(&data, &info.id) else { return };
+    if !record.online {
+        return;
+    }
+    record.skin_image_dirty = true;
+    let _ = sync_skin_image(&user_dir(&data, &info.id), &mut record);
+    let _ = save_user(&data, &record);
+}
+
+/// Returns `true` when the server copy replaced the local skin file.
+fn sync_skin_image(user_root: &Path, record: &mut UserRecord) -> bool {
+    let Some(token) = record.token.clone().filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    let path = crate::extras::skin_path(user_root);
+    let local = fs::read(&path).ok().filter(|png| png.len() <= MAX_SKIN_BYTES);
+    let remote = match crate::remote::download_skin(&token) {
+        Ok(remote) => remote,
+        Err(_) => return false,
+    };
+    match (local, remote) {
+        (None, None) => false,
+        (None, Some(png)) => {
+            let _ = fs::write(&path, png);
+            true
+        }
+        (Some(png), None) => {
+            if crate::remote::upload_skin(&token, &png).is_ok() {
+                record.skin_image_dirty = false;
+            }
+            false
+        }
+        (Some(png), Some(remote)) if png == remote => {
+            record.skin_image_dirty = false;
+            false
+        }
+        (Some(png), Some(remote)) => {
+            if record.skin_image_dirty {
+                if crate::remote::upload_skin(&token, &png).is_ok() {
+                    record.skin_image_dirty = false;
+                }
+                false
+            } else {
+                let _ = fs::write(&path, remote);
+                true
+            }
+        }
+    }
+}
+
+fn sync_playtime(user_root: &Path, record: &UserRecord) {
+    let Some(token) = record.token.as_deref().filter(|_| record.online) else {
+        return;
+    };
+    let Ok(stats) = crate::sessions::collect_stats(user_root) else {
+        return;
+    };
+    let file = user_root.join(PLAYTIME_SYNC_FILE);
+    let mut synced: std::collections::BTreeMap<String, u64> = fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let store = crate::instances::InstanceStore::new(user_root.join("instances"));
+    let entries: Vec<serde_json::Value> = stats
+        .by_ref
+        .iter()
+        .filter_map(|entry| {
+            let sent = synced.get(&entry.ref_id).copied().unwrap_or(0);
+            let delta = entry.play_seconds.saturating_sub(sent).min(MAX_PLAYTIME_DELTA);
+            if delta == 0 {
+                return None;
+            }
+            let name: String = store
+                .get(&entry.ref_id)
+                .map(|i| i.name)
+                .unwrap_or_else(|_| entry.ref_id.clone())
+                .chars()
+                .take(80)
+                .collect();
+            Some(serde_json::json!({
+                "ref": entry.ref_id,
+                "name": name,
+                "seconds": delta,
+            }))
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    if crate::remote::report_playtime(token, serde_json::json!({ "entries": entries })).is_err() {
+        return;
+    }
+    for entry in &stats.by_ref {
+        synced.insert(entry.ref_id.clone(), entry.play_seconds);
+    }
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(&file, serde_json::to_vec(&synced).unwrap_or_default());
 }
 
 /// Switches the active user without a password (used by the user switcher).
@@ -446,11 +666,12 @@ pub fn switch_user(user_id: &str) -> Result<UserInfo, String> {
     if user_id == GUEST_ID {
         set_current(&root, GUEST_ID)?;
         maybe_migrate(&root, &user_dir(&root, GUEST_ID))?;
-        return Ok(UserInfo::from(&guest_record()));
+        return Ok(UserInfo::from(&guest_stored(&root)));
     }
     let record = load_user(&root, user_id)?;
     set_current(&root, user_id)?;
     maybe_migrate(&root, &user_dir(&root, user_id))?;
+    sync_account_data();
     Ok(UserInfo::from(&record))
 }
 
@@ -465,7 +686,7 @@ pub fn current_user() -> Result<Option<UserInfo>, String> {
         serde_json::from_slice(&bytes).map_err(|e| format!("parse current.json: {e}"))?;
     if session.user_id == GUEST_ID {
         ensure_guest(&root)?;
-        return Ok(Some(UserInfo::from(&guest_record())));
+        return Ok(Some(UserInfo::from(&guest_stored(&root))));
     }
     match load_user(&root, &session.user_id) {
         Ok(record) => Ok(Some(UserInfo::from(&record))),
@@ -801,6 +1022,28 @@ mod tests {
         (tmp, guard)
     }
 
+    #[test]
+    fn skin_model_is_stored_per_account() {
+        let (_tmp, _guard) = setup();
+        let user = create_user("Steve", "secret123").unwrap();
+        assert_eq!(user.skin_model, "steve");
+        assert!(set_skin_model(&user.id, "slim").is_err());
+        assert!(set_skin_model(&user.id, "ALEX").is_err());
+        let changed = set_skin_model(&user.id, "alex").unwrap();
+        assert_eq!(changed.skin_model, "alex");
+        assert_eq!(login("steve", "secret123").unwrap().skin_model, "alex");
+        assert_eq!(switch_user(&user.id).unwrap().skin_model, "alex");
+        assert_eq!(current_user().unwrap().unwrap().skin_model, "alex");
+
+        // The guest keeps its own choice too.
+        assert_eq!(login_guest().unwrap().skin_model, "steve");
+        set_skin_model(GUEST_ID, "alex").unwrap();
+        assert_eq!(switch_user(GUEST_ID).unwrap().skin_model, "alex");
+        assert_eq!(switch_user(&user.id).unwrap().skin_model, "alex");
+        let second = create_user("Second", "secret123").unwrap();
+        assert_eq!(second.skin_model, "steve", "other accounts are not affected");
+    }
+
     /// Talks to the real account service: `cargo test -- --ignored online_account_flow`.
     #[test]
     #[ignore]
@@ -809,6 +1052,7 @@ mod tests {
         let (_tmp_a, _guard_a) = setup();
         let made = register_account(&name, "password-one").unwrap();
         assert!(made.online);
+        set_skin_model(&made.id, "alex").unwrap();
         assert!(register_account(&name, "password-one").is_err());
         drop(_guard_a);
 
@@ -817,6 +1061,7 @@ mod tests {
         assert!(login_account(&name, "wrong-pass").is_err());
         let there = login_account(&name.to_uppercase(), "password-one").unwrap();
         assert!(there.online);
+        assert_eq!(there.skin_model, "alex", "the model follows the account to another computer");
         assert!(login(&name, "password-one").is_ok());
         change_password(&there.id, "password-one", "password-two").unwrap();
         assert!(login_account(&name, "password-one").is_err());

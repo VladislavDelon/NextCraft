@@ -1342,6 +1342,13 @@ pub fn login_local_user(username: String, password: String) -> Result<crate::use
 }
 
 #[tauri::command(async)]
+pub fn set_skin_model(user_id: String, model: String) -> Result<crate::users::UserInfo, String> {
+    let info = crate::users::set_skin_model(&user_id, &model)?;
+    info!("set_skin_model -> {} {}", info.username, info.skin_model);
+    Ok(info)
+}
+
+#[tauri::command(async)]
 pub fn login_as_guest() -> Result<crate::users::UserInfo, String> {
     let info = crate::users::login_guest()?;
     info!("login_as_guest");
@@ -1543,7 +1550,26 @@ pub fn set_player_skin(png: Vec<u8>) -> Result<(), String> {
         return Err("скин должен быть PNG-файлом".to_string());
     }
     let path = crate::extras::skin_path(&data_root()?);
-    std::fs::write(&path, png).map_err(|e| format!("write skin: {e}"))
+    if std::fs::read(&path).ok().as_deref() == Some(png.as_slice()) {
+        return Ok(());
+    }
+    std::fs::write(&path, png).map_err(|e| format!("write skin: {e}"))?;
+    crate::users::on_skin_image_changed();
+    Ok(())
+}
+
+/// The skin file of the active user, for the preview on the site/account pages.
+#[tauri::command(async)]
+pub fn player_skin() -> Option<Vec<u8>> {
+    std::fs::read(crate::extras::skin_path(&data_root().ok()?)).ok()
+}
+
+/// Pushes pending account data (skin image, playtime) and pulls server-side
+/// changes for the active online account. Returns `true` when the server
+/// replaced the local skin file.
+#[tauri::command(async)]
+pub fn sync_account() -> bool {
+    crate::users::sync_account_data()
 }
 
 #[tauri::command(async)]

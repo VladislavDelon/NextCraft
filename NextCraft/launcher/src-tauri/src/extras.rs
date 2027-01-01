@@ -281,6 +281,27 @@ pub fn skin_path(user_root: &Path) -> PathBuf {
     user_root.join("skin.png")
 }
 
+/// Writes the chosen skin model for the NextCraft skin-model mod, which reads
+/// `nextcraft-skin-model.txt` in the game directory at startup.
+pub fn apply_skin_model(game_dir: &Path, user_root: &Path) -> Result<(), String> {
+    let file = game_dir.join("nextcraft-skin-model.txt");
+    fs::write(&file, crate::users::skin_model_of(user_root))
+        .map_err(|e| format!("skin model file: {e}"))
+}
+
+/// The bundled NeoForge mod that applies the Alex (slim) arm model in game.
+/// Built by `gradlew :skinmodel:build` (compatibility/skinmodel) and copied here.
+const SKIN_MOD_JAR: &[u8] = include_bytes!("../resources/nextcraft-skin-model.jar");
+
+/// Drops the bundled skin-model mod into the instance's mods directory.
+/// Only useful (and only called) for NeoForge instances.
+pub fn apply_skin_mod(game_dir: &Path) -> Result<(), String> {
+    let dir = game_dir.join("mods");
+    fs::create_dir_all(&dir).map_err(|e| format!("mods dir: {e}"))?;
+    fs::write(dir.join("NextCraftSkinModel.jar"), SKIN_MOD_JAR)
+        .map_err(|e| format!("skin mod jar: {e}"))
+}
+
 /// Shows the user's skin in game without any mod: a resource pack replaces the
 /// default player textures (used by offline sessions) and is enabled in
 /// `options.txt`. Removes the pack when no skin is chosen.
@@ -311,12 +332,58 @@ pub fn apply_skin(game_dir: &Path, user_root: &Path) -> Result<(), String> {
         }
     }
     zip.finish().map_err(|e| format!("skin pack: {e}"))?;
-    enable_pack(&game_dir.join("options.txt")).map_err(io)
+    enable_pack(&game_dir.join("options.txt"), SKIN_PACK).map_err(io)
 }
 
-fn enable_pack(options: &Path) -> std::io::Result<()> {
+const MENU_PACK: &str = "nextcraft_menu.zip";
+const BLUR_META: &str = "{\n  \"texture\": {\n    \"blur\": true\n  }\n}\n";
+
+/// Replaces the main-menu title ("MINECRAFT" -> "NEXTCRAFT"), its edition
+/// subtitle, the rotating panorama background and the splash texts. Always
+/// applied: the menu is part of the launcher branding.
+pub fn apply_menu(game_dir: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("menu pack: {e}");
+    let dir = game_dir.join("resourcepacks");
+    fs::create_dir_all(&dir).map_err(io)?;
+    let mut zip = zip::ZipWriter::new(fs::File::create(dir.join(MENU_PACK)).map_err(io)?);
+    let options = zip::write::SimpleFileOptions::default();
+    let mut add = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        zip.start_file(name, options).map_err(|e| format!("menu pack: {e}"))?;
+        zip.write_all(bytes).map_err(io)
+    };
+    let meta = json!({ "pack": {
+        "pack_format": 34,
+        "supported_formats": [15, 99],
+        "description": "NextCraft: фирменное меню"
+    }});
+    add("pack.mcmeta", meta.to_string().as_bytes())?;
+    let title = "assets/minecraft/textures/gui/title";
+    add(&format!("{title}/minecraft.png"), include_bytes!("../resources/menu/minecraft.png"))?;
+    add(&format!("{title}/minceraft.png"), include_bytes!("../resources/menu/minceraft.png"))?;
+    add(&format!("{title}/edition.png"), include_bytes!("../resources/menu/edition.png"))?;
+    add(&format!("{title}/mojangstudios.png"), include_bytes!("../resources/menu/mojangstudios.png"))?;
+    for name in ["minecraft", "minceraft", "edition"] {
+        add(&format!("{title}/{name}.png.mcmeta"), BLUR_META.as_bytes())?;
+    }
+    for i in 0..6 {
+        let (name, bytes): (&str, &[u8]) = match i {
+            0 => ("panorama_0.png", include_bytes!("../resources/menu/panorama_0.png")),
+            1 => ("panorama_1.png", include_bytes!("../resources/menu/panorama_1.png")),
+            2 => ("panorama_2.png", include_bytes!("../resources/menu/panorama_2.png")),
+            3 => ("panorama_3.png", include_bytes!("../resources/menu/panorama_3.png")),
+            4 => ("panorama_4.png", include_bytes!("../resources/menu/panorama_4.png")),
+            _ => ("panorama_5.png", include_bytes!("../resources/menu/panorama_5.png")),
+        };
+        add(&format!("{title}/background/{name}"), bytes)?;
+    }
+    add("assets/minecraft/texts/splashes.txt", include_bytes!("../resources/menu/splashes.txt"))?;
+    zip.finish().map_err(|e| format!("menu pack: {e}"))?;
+    enable_pack(&game_dir.join("options.txt"), MENU_PACK).map_err(io)
+}
+
+fn enable_pack(options: &Path, pack: &str) -> std::io::Result<()> {
     let text = fs::read_to_string(options).unwrap_or_default();
-    let entry = format!("file/{SKIN_PACK}");
+    let entry = format!("file/{pack}");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let index = lines.iter().position(|l| l.starts_with("resourcePacks:"));
     let mut packs: Vec<String> = index
@@ -355,6 +422,30 @@ mod tests {
         fs::remove_file(skin_path(&user)).unwrap();
         apply_skin(&game, &user).unwrap();
         assert!(!game.join("resourcepacks").join(SKIN_PACK).exists());
+    }
+
+    #[test]
+    fn menu_pack_is_written_and_enabled_alongside_the_skin_pack() {
+        let temp = tempfile::tempdir().unwrap();
+        let (game, user) = (temp.path().join("game"), temp.path().join("user"));
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&user).unwrap();
+        fs::write(skin_path(&user), b"png").unwrap();
+        apply_skin(&game, &user).unwrap();
+        apply_menu(&game).unwrap();
+        let text = fs::read_to_string(game.join("options.txt")).unwrap();
+        assert_eq!(text, "resourcePacks:[\"vanilla\",\"file/nextcraft_skin.zip\",\"file/nextcraft_menu.zip\"]\n");
+        let pack = game.join("resourcepacks").join("nextcraft_menu.zip");
+        let mut zip = zip::ZipArchive::new(fs::File::open(pack).unwrap()).unwrap();
+        for name in [
+            "pack.mcmeta",
+            "assets/minecraft/textures/gui/title/minecraft.png",
+            "assets/minecraft/textures/gui/title/edition.png",
+            "assets/minecraft/textures/gui/title/background/panorama_5.png",
+            "assets/minecraft/texts/splashes.txt",
+        ] {
+            assert!(zip.by_name(name).is_ok(), "{name} missing");
+        }
     }
 
     #[test]

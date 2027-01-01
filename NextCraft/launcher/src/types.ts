@@ -524,6 +524,8 @@ export interface UserInfo {
   createdAt: string;
   /** Registered on the NextCraft account service (not only on this PC). */
   online: boolean;
+  /** `steve`: 4 px arms, `alex`: 3 px arms. */
+  skinModel: 'steve' | 'alex';
 }
 
 export interface SystemInfo {

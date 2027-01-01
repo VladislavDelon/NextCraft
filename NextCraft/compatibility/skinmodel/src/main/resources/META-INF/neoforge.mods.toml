@@ -1,0 +1,25 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="nextcraft_skinmodel"
+version="0.1.0"
+displayName="NextCraft Skin Model"
+description='''
+Applies the skin arm model (Steve or Alex) chosen in the NextCraft launcher.
+'''
+
+[[dependencies.nextcraft_skinmodel]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.238,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.nextcraft_skinmodel]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="CLIENT"

@@ -14,7 +14,11 @@ button:focus-visible,
 }
 
 .main {
-  padding: 16px 20px 28px;
+  /* No top padding: a sticky .tabs/.toolbar must reach the very top of the
+     scrollport — any gap between the scrollport edge and .page's box lets
+     scrolled text show above the bar. The visual spacing lives on the page's
+     first child instead. */
+  padding: 0 20px 28px;
 }
 
 .muted {
@@ -1604,8 +1608,11 @@ button:focus-visible,
 }
 
 :root[data-winter='on'] .main {
-  padding-top: 22px;
   padding-bottom: 54px;
+}
+
+:root[data-winter='on'] .page > :first-child {
+  margin-top: 22px;
 }
 
 :root[data-winter='on'] :is(.section-card, .world-card, .quick-card, .stat-card, .instance-card, .hero) {

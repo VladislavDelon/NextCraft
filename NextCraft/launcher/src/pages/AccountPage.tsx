@@ -11,6 +11,7 @@ import {
   logoutLocalUser,
   renameLocalUser,
   setGuestName,
+  setSkinModel,
   switchLocalUser,
 } from '../api';
 import { loadImage, loadSkin, readDataUrl, saveSkin, syncSkin } from '../skin';
@@ -167,8 +168,25 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
       <section className="section-card profile">
         <div className="profile__skin">
           <div className="skin-picker__preview">
-            <SkinCanvas skin={preview ?? skin} size={72} />
-            <SkinCanvas skin={preview ?? skin} size={72} back />
+            <SkinCanvas skin={preview ?? skin} size={72} slim={user.skinModel === 'alex'} />
+            <SkinCanvas skin={preview ?? skin} size={72} back slim={user.skinModel === 'alex'} />
+          </div>
+          <div className="choices" role="group" aria-label="Форма скина">
+            {(['steve', 'alex'] as const).map((model) => (
+              <button
+                key={model}
+                type="button"
+                className={`button button--sm ${user.skinModel === model ? 'button--success' : 'button--ghost'}`}
+                disabled={busy}
+                title={model === 'steve' ? 'Широкие руки (4 пикселя)' : 'Тонкие руки (3 пикселя)'}
+                onClick={async () => {
+                  if (user.skinModel === model) return;
+                  if (await act(() => setSkinModel(user.id, model), model === 'steve' ? 'Форма скина: Стив' : 'Форма скина: Алекс')) onUserChanged();
+                }}
+              >
+                {model === 'steve' ? 'Стив' : 'Алекс'}
+              </button>
+            ))}
           </div>
           {preview && preview !== skin ? (
             <div className="choices">

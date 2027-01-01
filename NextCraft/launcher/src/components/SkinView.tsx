@@ -23,9 +23,31 @@ const BACK: Part[] = [
   [12, 20, 4, 12, 8, 20],
 ];
 
+/** Alex model: the arms are 3 px wide instead of 4. */
+const SLIM_FRONT: Part[] = [
+  [44, 20, 3, 12, 1, 8],
+  [36, 52, 3, 12, 12, 8],
+  [44, 36, 3, 12, 1, 8],
+  [52, 52, 3, 12, 12, 8],
+];
+const SLIM_BACK: Part[] = [
+  [51, 20, 3, 12, 12, 8],
+  [43, 52, 3, 12, 1, 8],
+  [51, 36, 3, 12, 12, 8],
+  [59, 52, 3, 12, 1, 8],
+];
+
 /** Left limbs and the clothing layer exist only in 64x64 skins. */
-function bodyParts(back: boolean, modern: boolean): Part[] {
+function bodyParts(back: boolean, modern: boolean, slim = false): Part[] {
   const base = back ? BACK : FRONT;
+  if (modern && slim) {
+    const [torso, , leg] = base;
+    const left: Part[] = back ? [[28, 52, 4, 12, 4, 20]] : [[20, 52, 4, 12, 8, 20]];
+    const layer: Part[] = back
+      ? [[32, 36, 8, 12, 4, 8], [12, 36, 4, 12, 8, 20], [12, 52, 4, 12, 4, 20]]
+      : [[20, 36, 8, 12, 4, 8], [4, 36, 4, 12, 4, 20], [4, 52, 4, 12, 8, 20]];
+    return [torso, leg, ...left, ...layer, ...(back ? SLIM_BACK : SLIM_FRONT)];
+  }
   if (!modern) {
     const [, arm, leg] = base;
     // Legacy skins reuse the right limbs on the left side.
@@ -45,9 +67,11 @@ interface CanvasProps {
   head?: boolean;
   back?: boolean;
   size: number;
+  /** Alex model (3 px arms); only meaningful for 64x64 skins. */
+  slim?: boolean;
 }
 
-export function SkinCanvas({ skin, head, back = false, size }: CanvasProps) {
+export function SkinCanvas({ skin, head, back = false, size, slim = false }: CanvasProps) {
   const ref = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -58,7 +82,7 @@ export function SkinCanvas({ skin, head, back = false, size }: CanvasProps) {
         if (!alive || !context) return;
         context.clearRect(0, 0, 16, 32);
         const face = back ? HEAD_BACK : HEAD;
-        const parts = head ? face : [...face, ...bodyParts(back, image.height === 64)];
+        const parts = head ? face : [...face, ...bodyParts(back, image.height === 64, slim)];
         for (const [sx, sy, w, h, dx, dy] of parts) {
           context.drawImage(image, sx, sy, w, h, head ? dx - 4 : dx, dy, w, h);
         }
@@ -67,7 +91,7 @@ export function SkinCanvas({ skin, head, back = false, size }: CanvasProps) {
     return () => {
       alive = false;
     };
-  }, [skin, head, back]);
+  }, [skin, head, back, slim]);
 
   return (
     <canvas
