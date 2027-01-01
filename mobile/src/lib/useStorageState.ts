@@ -40,16 +40,24 @@ export function useStorageState(key: string): UseStateHook<string> {
       try {
         if (typeof localStorage !== 'undefined') {
           setState(localStorage.getItem(key));
+        } else {
+          setState(null);
         }
       } catch (error) {
         console.error('Local storage is unavailable:', error);
+        setState(null);
       }
       return;
     }
 
-    SecureStore.getItemAsync(key).then((value) => {
-      setState(value);
-    });
+    SecureStore.getItemAsync(key)
+      .then((value) => {
+        setState(value);
+      })
+      .catch((error) => {
+        console.error('Secure storage is unavailable:', error);
+        setState(null);
+      });
   }, [key, setState]);
 
   const setValue = useCallback(
