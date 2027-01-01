@@ -108,6 +108,13 @@ fn instance_store() -> Result<InstanceStore, String> {
 
 #[tauri::command(async)]
 pub fn list_instances(cache: State<CacheManager>) -> Result<Vec<Instance>, String> {
+    // Home page is about to show the instances — start warming their
+    // launch files into the OS page cache in the background.
+    if let (Ok(data), Ok(instances), Ok(java)) =
+        (paths::data_root(), paths::instances_dir(), paths::java_dir())
+    {
+        crate::launch::prewarm_launch_files(data, instances, java);
+    }
     let key = "all_instances";
     let json = cache.get_instances(key, || {
         let instances = instance_store()?.list()?;

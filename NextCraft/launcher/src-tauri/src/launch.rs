@@ -5,11 +5,12 @@ use crate::installer::safe_join;
 use crate::minecraft;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -345,6 +346,97 @@ fn inject_fast_start(
         }
     }
     args.splice(1..1, flags);
+}
+
+const PREWARM_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn warm_file(path: &Path, touched: &mut HashSet<PathBuf>, warmed: &mut u64, buffer: &mut [u8]) {
+    if *warmed > PREWARM_LIMIT_BYTES || !touched.insert(path.to_path_buf()) {
+        return;
+    }
+    if let Ok(mut file) = fs::File::open(path) {
+        while let Ok(read) = file.read(buffer) {
+            if read == 0 {
+                break;
+            }
+            *warmed += read as u64;
+        }
+    }
+}
+
+/// Reads the launch files (game jar, library jars, natives and the Java
+/// runtime image) of every installed instance once, in a background
+/// thread, so pressing Play hits the OS page cache instead of cold disk.
+pub fn prewarm_launch_files(data_root: PathBuf, instances_root: PathBuf, java_root: PathBuf) {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(move || {
+        let mut touched = HashSet::new();
+        let mut warmed = 0u64;
+        let mut buffer = vec![0u8; 4 * 1024 * 1024];
+
+        // Java runtime: the modules image dominates JVM boot reads.
+        if java_root.is_dir() {
+            for entry in walkdir::WalkDir::new(&java_root).into_iter().flatten() {
+                let path = entry.path();
+                let warmable = path.extension().map(|ext| ext == "dll").unwrap_or(false)
+                    || path.file_name().map(|name| name == "modules").unwrap_or(false);
+                if path.is_file() && warmable {
+                    warm_file(path, &mut touched, &mut warmed, &mut buffer);
+                }
+            }
+        }
+
+        let store = InstanceStore::new(instances_root);
+        let Ok(instances) = store.list() else { return };
+        for instance in instances.iter().filter(|instance| {
+            instance.game_type == GameType::MinecraftOriginal
+                && instance.status == InstanceStatus::Installed
+        }) {
+            let Ok(profile_id) = profile_id_for(instance) else { continue };
+            let Some(mc_version) = instance.minecraft_version.as_deref() else {
+                continue;
+            };
+            let Ok(version_json) =
+                minecraft::resolve_version(&data_root.join("versions"), &profile_id)
+            else {
+                continue;
+            };
+            warm_file(
+                &data_root.join("versions").join(mc_version).join("client.jar"),
+                &mut touched, &mut warmed, &mut buffer,
+            );
+            warm_file(
+                &data_root
+                    .join("versions")
+                    .join(&profile_id)
+                    .join(format!("{profile_id}.jar")),
+                &mut touched, &mut warmed, &mut buffer,
+            );
+            for artifact in minecraft::library_artifacts(&version_json) {
+                if let Ok(path) = safe_join(&data_root.join("libraries"), &artifact.path) {
+                    warm_file(&path, &mut touched, &mut warmed, &mut buffer);
+                }
+            }
+            for entry in
+                walkdir::WalkDir::new(data_root.join("natives").join(mc_version))
+                    .into_iter()
+                    .flatten()
+            {
+                let path = entry.path();
+                if path.extension().map(|ext| ext == "dll").unwrap_or(false) {
+                    warm_file(path, &mut touched, &mut warmed, &mut buffer);
+                }
+            }
+        }
+        tracing::info!(
+            "prewarmed {} launch files ({} MiB)",
+            touched.len(),
+            warmed / 1024 / 1024
+        );
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
