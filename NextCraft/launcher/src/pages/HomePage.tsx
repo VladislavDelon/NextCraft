@@ -22,6 +22,7 @@ import {
   listInstances,
   listWorlds,
   openInstanceFolder,
+  openUrl,
   stopGame,
 } from '../api';
 import type {
@@ -272,6 +273,14 @@ export default function HomePage({ onNavigate }: Props) {
               </div>
             )}
           </div>
+          <button
+            type="button"
+            className="button button--lg"
+            title="nextcraft-api.vladdelon2-0.workers.dev"
+            onClick={() => openUrl('https://nextcraft-api.vladdelon2-0.workers.dev/').catch((err) => toastError(String(err)))}
+          >
+            <IconGlobe size={16} /> Сайт
+          </button>
           <button type="button" className="button button--primary button--lg" onClick={() => onNavigate('new')}>
             + Новая конфигурация
           </button>

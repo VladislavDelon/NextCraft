@@ -1227,7 +1227,8 @@ pub fn click_sound() -> Option<String> {
 
 #[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
-    let safe = url.starts_with("https://modrinth.com/")
+    let safe = (url.starts_with("https://modrinth.com/")
+        || url.starts_with(crate::remote::SITE_URL))
         && url.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:".contains(c));
     if !safe {
         return Err("эту ссылку открыть нельзя".to_string());
@@ -1544,12 +1545,28 @@ pub async fn installed_mod(
     Ok(crate::extras::find_installed(&crate::extras::agent(30), &dir, &project_id, &slug, &local))
 }
 
+/// Skins are per account (`users/<id>/skin.png`): that's the file the game and
+/// the account sync use. The pre-per-user `data/skin.png` is adopted once.
+fn user_skin_path() -> Result<std::path::PathBuf, String> {
+    let path = crate::extras::skin_path(&crate::users::active_user_root()?);
+    if !path.exists() {
+        let legacy = crate::extras::skin_path(&data_root()?);
+        if legacy != path && legacy.is_file() {
+            if std::fs::rename(&legacy, &path).is_err() {
+                let _ = std::fs::copy(&legacy, &path);
+            }
+            let _ = std::fs::remove_file(&legacy);
+        }
+    }
+    Ok(path)
+}
+
 #[tauri::command(async)]
 pub fn set_player_skin(png: Vec<u8>) -> Result<(), String> {
     if png.len() > 100_000 || !png.starts_with(b"\x89PNG") {
         return Err("скин должен быть PNG-файлом".to_string());
     }
-    let path = crate::extras::skin_path(&data_root()?);
+    let path = user_skin_path()?;
     if std::fs::read(&path).ok().as_deref() == Some(png.as_slice()) {
         return Ok(());
     }
@@ -1561,7 +1578,7 @@ pub fn set_player_skin(png: Vec<u8>) -> Result<(), String> {
 /// The skin file of the active user, for the preview on the site/account pages.
 #[tauri::command(async)]
 pub fn player_skin() -> Option<Vec<u8>> {
-    std::fs::read(crate::extras::skin_path(&data_root().ok()?)).ok()
+    std::fs::read(user_skin_path().ok()?).ok()
 }
 
 /// Pushes pending account data (skin image, playtime) and pulls server-side

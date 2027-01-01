@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 
 const API_URL: &str = "https://nextcraft-api.vladdelon2-0.workers.dev";
 
+/// The public site address — shared with `open_url` and the UI link.
+pub const SITE_URL: &str = API_URL;
+
 pub enum RemoteError {
     /// The server could not be reached.
     Offline,
