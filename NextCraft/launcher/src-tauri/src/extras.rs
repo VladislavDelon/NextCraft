@@ -377,6 +377,11 @@ pub fn apply_menu(game_dir: &Path) -> Result<(), String> {
         add(&format!("{title}/background/{name}"), bytes)?;
     }
     add("assets/minecraft/texts/splashes.txt", include_bytes!("../resources/menu/splashes.txt"))?;
+    add("assets/nextcraft/sounds/ui_click.ogg", include_bytes!("../resources/menu/ui_click.ogg"))?;
+    let sounds = json!({ "ui.button.click": { "sounds": [
+        { "name": "nextcraft:ui_click", "type": "sound" }
+    ]}});
+    add("assets/minecraft/sounds.json", sounds.to_string().as_bytes())?;
     zip.finish().map_err(|e| format!("menu pack: {e}"))?;
     enable_pack(&game_dir.join("options.txt"), MENU_PACK).map_err(io)
 }
