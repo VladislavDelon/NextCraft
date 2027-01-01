@@ -46,7 +46,13 @@ export function Button({ children, onPress, disabled, loading, variant = 'primar
         inactive && styles.buttonDisabled,
         pressed && !inactive && styles.buttonPressed,
       ]}>
-      {loading ? <ActivityIndicator color={variant === 'secondary' ? colors.text : '#071009'} /> : <Text style={[styles.buttonText, variant === 'secondary' && styles.buttonTextSecondary]}>{children}</Text>}
+      {loading ? (
+        <ActivityIndicator color={variant === 'secondary' ? colors.text : '#071009'} />
+      ) : (
+        <Text numberOfLines={1} style={[styles.buttonText, variant === 'secondary' && styles.buttonTextSecondary]}>
+          {children}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -105,7 +111,7 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     justifyContent: 'center',
     minHeight: 52,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: spacing.sm,
   },
   buttonSecondary: {
     backgroundColor: colors.surfaceLight,
