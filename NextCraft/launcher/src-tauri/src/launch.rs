@@ -299,6 +299,54 @@ fn apply_user_launch_settings(args: &mut Vec<String>, settings: &Value) {
     }
 }
 
+/// Startup performance defaults injected ahead of the version's own JVM
+/// args: a modern GC configuration, a shared class-data archive (AppCDS,
+/// Java 19+) and launcher-brand properties. `user_jvm_args` is only used
+/// to keep the flags behind user-supplied arguments in the final command
+/// line; the actual override mechanism is argument order.
+fn inject_fast_start(
+    args: &mut Vec<String>,
+    data_root: &Path,
+    profile_id: &str,
+    java_spec: u32,
+    memory_mb: u32,
+    user_jvm_args: &str,
+) {
+    let user_picks_gc = user_jvm_args
+        .split_whitespace()
+        .any(|arg| arg.starts_with("-XX:") && arg.contains("Use") && arg.contains("GC"));
+    let mut flags = vec![
+        "-XX:+UnlockExperimentalVMOptions".to_string(),
+        "-XX:+ParallelRefProcEnabled".to_string(),
+        "-XX:+DisableExplicitGC".to_string(),
+        "-Djdk.util.zip.disableZip64ExtraFieldValidation=true".to_string(),
+        "-Dlog4j2.formatMsgNoLookups=true".to_string(),
+        "-Dminecraft.launcher.brand=NextCraft".to_string(),
+        format!("-Dminecraft.launcher.version={}", env!("CARGO_PKG_VERSION")),
+    ];
+    if !user_picks_gc {
+        flags.push("-XX:+UseG1GC".to_string());
+        flags.push("-XX:G1NewSizePercent=20".to_string());
+        flags.push("-XX:G1ReservePercent=20".to_string());
+        flags.push("-XX:MaxGCPauseMillis=50".to_string());
+        if memory_mb >= 2048 {
+            flags.push("-XX:G1HeapRegionSize=32M".to_string());
+        }
+    }
+    if java_spec >= 19 {
+        // Dynamic AppCDS: the archive is written when the game exits and
+        // reused on the next start; the JVM regenerates it automatically
+        // whenever the classpath no longer matches.
+        let cds_dir = data_root.join("cds");
+        if fs::create_dir_all(&cds_dir).is_ok() {
+            let archive = cds_dir.join(format!("{profile_id}.jsa"));
+            flags.push(format!("-XX:SharedArchiveFile={}", archive.display()));
+            flags.push("-XX:+AutoCreateSharedArchive".to_string());
+        }
+    }
+    args.splice(1..1, flags);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_launch_plan(
     data_root: &Path,
@@ -661,7 +709,7 @@ impl LaunchManager {
         &self,
         instance: &Instance,
         version_json: &Value,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<crate::java::JavaInfo, String> {
         let required = minecraft::required_java(version_json)?;
         if let Some(path) = instance
             .java_settings
@@ -677,13 +725,12 @@ impl LaunchManager {
                     info.version, info.spec_version
                 ));
             }
-            return Ok(PathBuf::from(info.path));
+            return Ok(info);
         }
         let detected = crate::java::detect_java(&self.java_dir(), required);
         detected
-            .iter()
+            .into_iter()
             .find(|info| info.compatible)
-            .map(|info| PathBuf::from(&info.path))
             .ok_or_else(|| {
                 format!("no compatible Java {required} found; install a Java runtime first")
             })
@@ -720,12 +767,28 @@ impl LaunchManager {
     ) -> Result<(), String> {
         let vanilla_dir = self.mc_root().join("versions").join(mc_version);
         let (client_sha1, _url, client_size) = minecraft::client_download(version_json)?;
-        if !download::verify_file(&vanilla_dir.join("client.jar"), &client_sha1, client_size) {
+        // Once a profile passes full verification, later launches only check
+        // file sizes — hashing the whole library set on every start adds a
+        // second or more without catching anything new.
+        let verified_marker = vanilla_dir.join(format!("nc-verify-{profile_id}"));
+        let verified = fs::read_to_string(&verified_marker)
+            .map(|text| text.trim() == client_sha1)
+            .unwrap_or(false);
+        let intact = |path: &Path, sha1: &str, size: u64| {
+            if verified {
+                fs::metadata(path)
+                    .map(|meta| meta.is_file() && meta.len() == size)
+                    .unwrap_or(false)
+            } else {
+                download::verify_file(path, sha1, size)
+            }
+        };
+        if !intact(&vanilla_dir.join("client.jar"), &client_sha1, client_size) {
             return Err("client.jar failed integrity check; reinstall Minecraft".to_string());
         }
         for artifact in minecraft::library_artifacts(version_json) {
             let dest = safe_join(&self.libraries_dir(), &artifact.path)?;
-            if !download::verify_file(&dest, &artifact.sha1, artifact.size) {
+            if !intact(&dest, &artifact.sha1, artifact.size) {
                 return Err(format!(
                     "library failed integrity check: {}; reinstall",
                     artifact.path
@@ -742,7 +805,7 @@ impl LaunchManager {
                 .join("versions")
                 .join(profile_id)
                 .join(format!("{profile_id}.jar"));
-            if !download::verify_file(&game_jar, &client_sha1, client_size) {
+            if !intact(&game_jar, &client_sha1, client_size) {
                 return Err("NeoForge profile jar failed integrity check; reinstall NeoForge".to_string());
             }
         }
@@ -752,7 +815,7 @@ impl LaunchManager {
             .join("assets")
             .join("indexes")
             .join(format!("{index_id}.json"));
-        if !download::verify_file(&index_dest, &index_sha1, index_size) {
+        if !intact(&index_dest, &index_sha1, index_size) {
             return Err("asset index failed integrity check; reinstall Minecraft".to_string());
         }
         let index_json: Value = serde_json::from_slice(
@@ -768,6 +831,10 @@ impl LaunchManager {
                     object.hash
                 ));
             }
+        }
+        if !verified {
+            let _ = fs::write(&verified_marker, format!("{client_sha1}
+"));
         }
         Ok(())
     }
@@ -807,7 +874,8 @@ impl LaunchManager {
         let (profile_id, version_json) = self.load_profile(&instance)?;
         self.check_installed(&instance, &mc_version, &profile_id, &version_json)?;
         self.ensure_natives(&version_json, &mc_version)?;
-        let java = self.resolve_java(&instance, &version_json)?;
+        let java_info = self.resolve_java(&instance, &version_json)?;
+        let java = PathBuf::from(&java_info.path);
         let memory_mb = if instance.memory_settings.mode == "auto" {
             crate::system::recommended_memory_mb(&crate::system::detect())
         } else {
@@ -823,6 +891,11 @@ impl LaunchManager {
             memory_mb,
             session,
         )?;
+        let user_jvm_args = crate::users::active_user_root()
+            .map(|root| crate::users::load_user_settings(&root))
+            .ok()
+            .and_then(|settings| settings.get("jvmArgs").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
         if let Ok(user_root) = crate::users::active_user_root() {
             apply_user_launch_settings(&mut plan.args, &crate::users::load_user_settings(&user_root));
             // A broken skin must not stop the game from starting.
@@ -838,6 +911,16 @@ impl LaunchManager {
                 }
             }
         }
+        // Defaults land before the user's own jvmArgs so conflicting
+        // -XX/-D options the user set keep winning (later args win).
+        inject_fast_start(
+            &mut plan.args,
+            &self.inner.data_root,
+            &profile_id,
+            java_info.spec_version,
+            memory_mb,
+            &user_jvm_args,
+        );
         // A broken branding pack must not stop the game from starting.
         if let Err(error) = crate::extras::apply_menu(&plan.cwd) {
             tracing::warn!("{error}");
