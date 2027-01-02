@@ -29,7 +29,6 @@
       "nsis"
     ],
     "resources": {
-      "engine-bin/nextcraft-engine.exe": "engine/bin/nextcraft-engine.exe",
       "Start NextCraft.bat": "Start NextCraft.bat",
       "music": "music"
     },

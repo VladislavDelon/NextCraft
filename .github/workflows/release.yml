@@ -26,16 +26,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: |
-            NextCraft/engine
             NextCraft/launcher/src-tauri
-
-      - name: Build NextCraft Engine (release)
-        run: cargo build --release --manifest-path NextCraft/engine/Cargo.toml
-
-      - name: Stage engine for the launcher bundle
-        run: |
-          New-Item -ItemType Directory -Force -Path NextCraft/launcher/src-tauri/engine-bin | Out-Null
-          Copy-Item NextCraft/engine/target/release/nextcraft-engine.exe NextCraft/launcher/src-tauri/engine-bin/nextcraft-engine.exe -Force
 
       - name: Install launcher dependencies
         working-directory: NextCraft/launcher
