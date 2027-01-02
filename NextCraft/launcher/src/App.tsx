@@ -32,7 +32,6 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const MyWorldsPage = lazy(() => import('./pages/MyWorldsPage'));
 const ServersPage = lazy(() => import('./pages/ServersPage'));
 const AccountPage = lazy(() => import('./pages/AccountPage'));
-const EnginePage = lazy(() => import('./pages/EnginePage'));
 const ResourcePacksPage = lazy(() => import('./pages/ResourcePacksPage'));
 
 // Loading fallback for lazy-loaded pages
@@ -181,7 +180,6 @@ export default function App() {
           {view === 'account' && (
             <AccountPage user={localUser} guest={guest} auth={auth} onGuestChanged={setGuest} onUserChanged={refreshUser} />
           )}
-          {view === 'engine' && <EnginePage />}
           {view === 'resourcepacks' && <ResourcePacksPage key="rp" />}
           {view === 'shaders' && <ResourcePacksPage key="sh" kind="shaderpacks" />}
           {/* Modals */}
@@ -191,7 +189,6 @@ export default function App() {
               instance={selected}
               onBack={() => navigate('worlds')}
               onOpenCatalog={() => navigate('mods')}
-              onOpenEngine={() => navigate('engine')}
             />
           )}
         </Suspense>

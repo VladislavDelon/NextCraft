@@ -64,20 +64,4 @@ Build/run from `NextCraft/`:
 
 The mod jar is `compatibility/neoforge/build/libs/nextcraft-0.1.0.jar`. In dev runs the native library is located through `nextcraft.native.path` (set by Gradle to `target/release/nextcraft_bridge.dll`) and then by candidate paths under `user.dir`/`java.library.path`.
 
-## Stage L8 — NextCraft Engine
-
-Standalone voxel engine at `engine/` (own Cargo project, NOT part of the root workspace). Rust + wgpu + winit + WGSL.
-
-Commands from `NextCraft/engine/`:
-
-```powershell
-cargo test
-cargo build --release
-.\target\release\nextcraft-engine.exe --bench          # headless benchmark, ~15s
-.\target\release\nextcraft-engine.exe --data-root DIR  # custom data root (worlds/, saves/, config/, logs/)
-.\target\release\nextcraft-engine.exe --world NAME     # world name (default: test)
-```
-
-Layout: `src/app.rs` (event loop, chunk streaming, render), `src/gpu.rs` (wgpu init/pipeline), `src/shader.wgsl`, `src/player.rs` (FPS controller + AABB collision), `src/telemetry.rs` (FPS/frame time/1% low/CPU/RAM/draw calls), `src/block.rs`, `src/atlas.rs` (procedural texture_2d_array, 16px tiles, mipmaps), `src/worker.rs` (multithreaded chunk WorkerPool — the only generation path), `src/world/{mod,gen,mesh,greedy,save}.rs` (16x16 chunks, greedy meshing default with `--naive-mesh` fallback, own `NCE1`-style chunk save format).
-
 Note: Gradle tasks need `JAVA_HOME` pointing at JDK 21+ (`JAVA_HOME="C:\Program Files\Eclipse Adoptium\jdk-21.0.13.10002-hotspot"`), otherwise `runBridge` fails with `UnsupportedClassVersionError`.

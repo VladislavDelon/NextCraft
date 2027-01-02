@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react';
 import Logo from '../components/Logo';
 import {
-  IconEngine,
   IconImage,
   IconPuzzle,
   IconServer,
@@ -39,7 +38,6 @@ const NAV: NavEntry[] = [
   { id: 'resourcepacks', label: 'Ресурспаки', icon: IconImage },
   { id: 'shaders', label: 'Шейдеры', icon: IconSun },
   { id: 'settings', label: 'Настройки', icon: IconGear },
-  { id: 'engine', label: 'NextCraft Engine', icon: IconEngine },
 ];
 
 export default function AppLayout({

@@ -18,7 +18,8 @@ import {
   worldBackups,
   worldCover,
 } from '../api';
-import type { DiagnosticsReport, Instance, WorldBackup, WorldInfo } from '../types';
+import type { DiagnosticsReport, GameStatus, Instance, WorldBackup, WorldInfo } from '../types';
+import LaunchTimer from '../components/LaunchTimer';
 
 // ---------------------------------------------------------------------------
 // Formatting helpers
@@ -83,13 +84,31 @@ const KIND_TABS: { id: WorldKind; label: string }[] = [
 export default function WorldsPage({ onNavigate }: Props) {
   const [worlds, setWorlds] = useState<WorldInfo[] | null>(null);
   const [instances, setInstances] = useState<Map<string, Instance>>(new Map());
-  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const [statuses, setStatuses] = useState<Map<string, GameStatus>>(new Map());
   const [filter, setFilter] = useState('');
   const [kind, setKind] = useState<WorldKind>('all');
   const [detail, setDetail] = useState<WorldInfo | null>(null);
   const [covers, setCovers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  const [launchT0s, setLaunchT0s] = useState<Record<string, number>>({});
+
+  // Probe running state + launch timer for instances that own worlds.
+  const pollStatuses = useCallback(async (list: WorldInfo[]) => {
+    const ids = [...new Set(list.map((w) => w.instance_id))];
+    const map = new Map<string, GameStatus>();
+    await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const s = await gameStatus(id);
+          if (s) map.set(id, s);
+        } catch {
+          /* ignore */
+        }
+      }),
+    );
+    setStatuses(map);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -99,20 +118,7 @@ export default function WorldsPage({ onNavigate }: Props) {
       ]);
       setWorlds(list);
       setInstances(new Map(inst.map((i) => [i.id, i])));
-      // Probe running state for instances that own worlds.
-      const ids = [...new Set(list.map((w) => w.instance_id))];
-      const running = new Set<string>();
-      await Promise.all(
-        ids.map(async (id) => {
-          try {
-            const s = await gameStatus(id);
-            if (s?.running) running.add(id);
-          } catch {
-            /* ignore */
-          }
-        }),
-      );
-      setRunningIds(running);
+      await pollStatuses(list);
       // Covers for visible worlds (icon.png → data URL).
       const coverEntries = await Promise.all(
         list.map(async (w) => {
@@ -129,11 +135,22 @@ export default function WorldsPage({ onNavigate }: Props) {
       toastError(String(err));
       setWorlds([]);
     }
-  }, []);
+  }, [pollStatuses]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!worlds?.length) return;
+    const t = window.setInterval(() => pollStatuses(worlds), 2000);
+    return () => window.clearInterval(t);
+  }, [worlds, pollStatuses]);
+
+  const runningIds = useMemo(
+    () => new Set([...statuses].filter(([, s]) => s.running).map(([id]) => id)),
+    [statuses],
+  );
 
   const filtered = useMemo(() => {
     let list = worlds ?? [];
@@ -179,6 +196,7 @@ export default function WorldsPage({ onNavigate }: Props) {
       onNavigate('manage', instance ?? null);
       return;
     }
+    setLaunchT0s((m) => ({ ...m, [key(w)]: Date.now() }));
     act(
       key(w),
       async () => {
@@ -311,6 +329,7 @@ export default function WorldsPage({ onNavigate }: Props) {
                     <span title="Последнее сохранение">{formatDate(w.last_saved_at)}</span>
                   </div>
                   <div className="world-card__actions">
+                    <LaunchTimer status={statuses.get(w.instance_id) ?? null} sinceMs={launchT0s[k] ?? null} />
                     <button
                       type="button"
                       className="button button--primary button--sm"

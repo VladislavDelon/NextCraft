@@ -425,6 +425,38 @@ select {
   color: #bfdbfe;
 }
 
+.launch-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  align-self: center;
+}
+
+.launch-timer i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgb(var(--accent-rgb) / 0.6);
+  animation: launch-timer-pulse 1s ease-in-out infinite;
+}
+
+@keyframes launch-timer-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
 .badge--loader {
   color: var(--text);
 }
@@ -810,6 +842,12 @@ select {
   border-color: rgb(var(--accent-rgb) / 0.4);
   background: var(--ok-soft);
   color: #a7f3d0;
+}
+
+.notice--warn {
+  border-color: rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.08);
+  color: #fde68a;
 }
 
 .notice--error {

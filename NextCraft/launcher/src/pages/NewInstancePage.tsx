@@ -80,32 +80,20 @@ export default function NewInstancePage({ onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaderType, minecraftVersion]);
 
-  const isOriginal = gameType === 'minecraft_original';
   const nameValid = name.trim().length > 0;
   const originalValid =
     minecraftVersion.trim().length > 0 &&
     !loaderUnsupportedForVersion &&
     (loaderType === 'vanilla' || loaderVersion.trim().length > 0);
-  const canNext = step === 1 ? nameValid : step === 3 ? isOriginal ? originalValid : true : true;
+  const canNext = step === 1 ? nameValid : step === 3 ? originalValid : true;
 
-  const buildInput = (): CreateInstanceInput => {
-    if (isOriginal) {
-      return {
-        name: name.trim(),
-        game_type: 'minecraft_original',
-        minecraft_version: minecraftVersion,
-        loader_type: loaderType,
-        loader_version: loaderType === 'vanilla' ? null : loaderVersion.trim(),
-      };
-    }
-    return {
-      name: name.trim(),
-      game_type: 'nextcraft_engine',
-      minecraft_version: null,
-      loader_type: null,
-      loader_version: null,
-    };
-  };
+  const buildInput = (): CreateInstanceInput => ({
+    name: name.trim(),
+    game_type: 'minecraft_original',
+    minecraft_version: minecraftVersion,
+    loader_type: loaderType,
+    loader_version: loaderType === 'vanilla' ? null : loaderVersion.trim(),
+  });
 
   const handleCreate = async () => {
     setCreating(true);
@@ -173,7 +161,7 @@ export default function NewInstancePage({ onBack }: Props) {
           </div>
         )}
 
-        {step === 3 && isOriginal && (
+        {step === 3 && (
           <>
             <div className="field">
               <label htmlFor="mc-version">Версия Minecraft</label>
@@ -248,17 +236,6 @@ export default function NewInstancePage({ onBack }: Props) {
           </>
         )}
 
-        {step === 3 && !isOriginal && (
-          <div className="notice">
-            <strong>NextCraft Engine — гостевой режим.</strong>
-            <p className="muted" style={{ margin: '8px 0 0' }}>
-              Конфигурация движка создаётся без Java и без Microsoft-авторизации. Игровые миры
-              (название, seed, дальность прорисовки, backend) настраиваются при запуске
-              в разделе «NextCraft Engine».
-            </p>
-          </div>
-        )}
-
         {step === 4 && (
           <div className="settings-list">
             <div className="settings-row">
@@ -269,40 +246,21 @@ export default function NewInstancePage({ onBack }: Props) {
               <span>Тип</span>
               <span className="mono">{GAME_LABELS[gameType]}</span>
             </div>
-            {isOriginal ? (
-              <>
-                <div className="settings-row">
-                  <span>Minecraft</span>
-                  <span className="mono">{minecraftVersion}</span>
-                </div>
-                <div className="settings-row">
-                  <span>Загрузчик</span>
-                  <span className="mono">
-                    {LOADER_OPTIONS.find((option) => option.value === loaderType)?.label}
-                    {loaderType !== 'vanilla' ? ` ${loaderVersion.trim()}` : ''}
-                  </span>
-                </div>
-                <div className="settings-row">
-                  <span>Каталог игры</span>
-                  <span className="mono">minecraft/</span>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="settings-row">
-                  <span>Runtime</span>
-                  <span className="mono">nextcraft-engine.exe</span>
-                </div>
-                <div className="settings-row">
-                  <span>Каталог данных</span>
-                  <span className="mono">data/engine/</span>
-                </div>
-                <div className="settings-row">
-                  <span>Статус</span>
-                  <span className="mono">работает как гость</span>
-                </div>
-              </>
-            )}
+            <div className="settings-row">
+              <span>Minecraft</span>
+              <span className="mono">{minecraftVersion}</span>
+            </div>
+            <div className="settings-row">
+              <span>Загрузчик</span>
+              <span className="mono">
+                {LOADER_OPTIONS.find((option) => option.value === loaderType)?.label}
+                {loaderType !== 'vanilla' ? ` ${loaderVersion.trim()}` : ''}
+              </span>
+            </div>
+            <div className="settings-row">
+              <span>Каталог игры</span>
+              <span className="mono">minecraft/</span>
+            </div>
           </div>
         )}
 

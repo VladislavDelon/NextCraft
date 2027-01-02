@@ -252,6 +252,119 @@ pub fn validate_java_path(path: String, mc_version: String) -> Result<JavaInfo, 
 }
 
 #[tauri::command(async)]
+pub fn remove_java(path: String, cache: State<CacheManager>) -> Result<String, String> {
+    cache.invalidate_java();
+    let java_bin = std::path::PathBuf::from(path.trim().trim_matches('"'));
+    let home = java_bin
+        .parent()
+        .and_then(|bin| bin.parent())
+        .map(|p| p.to_path_buf())
+        .ok_or_else(|| "не похоже на путь к bin/java.exe".to_string())?;
+
+    // managed runtime lives under data/java — safe to delete outright
+    if home.starts_with(paths::java_dir()?) {
+        fs::remove_dir_all(&home)
+            .map_err(|e| format!("не удалось удалить {}: {e}", home.display()))?;
+        return Ok("Встроенная Java удалена".to_string());
+    }
+
+    // system Java — find the registered uninstaller and run it elevated
+    match find_uninstall_command(&home) {
+        Some(cmdline) => {
+            run_elevated(&cmdline)?;
+            Ok("Запущен деинсталлятор Java — подтвердите удаление в его окне".to_string())
+        }
+        None => {
+            // no registered uninstaller — portable/zip JDK; delete the folder itself
+            match fs::remove_dir_all(&home) {
+                Ok(()) => Ok(format!("Удалено {}", home.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    let ps = format!(
+                        "powershell -NoProfile -Command Remove-Item -LiteralPath '{}' -Recurse -Force",
+                        home.to_string_lossy().replace('\'', "''")
+                    );
+                    run_elevated(&ps)?;
+                    Ok(format!(
+                        "Удаление {} запущено — подтвердите в окне UAC",
+                        home.display()
+                    ))
+                }
+                Err(e) => Err(format!("не удалось удалить {}: {e}", home.display())),
+            }
+        }
+    }
+}
+
+fn reg_query_value(key: &str, value: &str) -> Option<String> {
+    let out = crate::procutil::no_window(&mut std::process::Command::new("reg"))
+        .args(["query", key, "/v", value])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some((_, rest)) = line.split_once("REG_SZ") {
+            return Some(rest.trim().to_string());
+        }
+    }
+    None
+}
+
+fn find_uninstall_command(home: &std::path::Path) -> Option<String> {
+    let home_norm = home.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    for hive in [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    ] {
+        let out = crate::procutil::no_window(&mut std::process::Command::new("reg"))
+            .args(["query", hive, "/s", "/v", "InstallLocation"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut current_key: Option<String> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("HKEY") {
+                current_key = Some(trimmed.to_string());
+            } else if trimmed.starts_with("InstallLocation") {
+                let val = trimmed
+                    .split_once("REG_SZ")
+                    .map(|(_, v)| v.trim().trim_end_matches('\\').to_lowercase());
+                if val.as_deref() == Some(home_norm.as_str()) {
+                    let key = current_key.clone()?;
+                    if let Some(uninstall) = reg_query_value(&key, "UninstallString") {
+                        return Some(uninstall);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_elevated(cmdline: &str) -> Result<(), String> {
+    // UninstallString like `MsiExec.exe /I{GUID}` — /I opens modify UI, /X uninstalls
+    let cmdline = cmdline.trim().replace("/I{", "/X{").replace("/i{", "/x{");
+    let (exe, args) = cmdline
+        .split_once(' ')
+        .map(|(e, a)| (e.trim_matches('"').to_string(), a.to_string()))
+        .unwrap_or_else(|| (cmdline.clone(), String::new()));
+    crate::procutil::no_window(&mut std::process::Command::new("powershell"))
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "Start-Process -Verb RunAs -FilePath '{}' -ArgumentList '{}'",
+                exe.replace('\'', "''"),
+                args.replace('\'', "''")
+            ),
+        ])
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command(async)]
 pub fn minecraft_versions() -> Result<Vec<String>, String> {
     let client = http_agent();
     let manifest = minecraft::fetch_version_manifest(&client)?;
@@ -1075,66 +1188,8 @@ pub fn open_crash_report(
 }
 
 // ---------------------------------------------------------------------------
-// NextCraft Engine worlds + guest profile (Stage L9)
+// Guest profile
 // ---------------------------------------------------------------------------
-
-#[tauri::command(async)]
-pub fn engine_status() -> crate::engine::EngineStatus {
-    crate::engine::engine_status()
-}
-
-#[tauri::command(async)]
-pub fn list_engine_worlds() -> Result<Vec<crate::engine::EngineWorldInfo>, String> {
-    let worlds = crate::engine::list_worlds()?;
-    info!("list_engine_worlds -> {} worlds", worlds.len());
-    Ok(worlds)
-}
-
-#[tauri::command(async)]
-pub fn create_engine_world(
-    input: crate::engine::CreateEngineWorldInput,
-) -> Result<crate::engine::EngineWorldInfo, String> {
-    let world = crate::engine::create_world(&input)?;
-    info!("create_engine_world -> {} (seed {})", world.name, world.seed);
-    Ok(world)
-}
-
-#[tauri::command(async)]
-pub fn delete_engine_world(name: String, confirm_name: String) -> Result<(), String> {
-    crate::engine::delete_world(&name, &confirm_name)?;
-    info!("delete_engine_world -> {}", name);
-    Ok(())
-}
-
-#[tauri::command(async)]
-pub fn launch_engine_world(
-    world: String,
-    render_distance: Option<u32>,
-    backend: Option<String>,
-    manager: State<'_, crate::engine::EngineManager>,
-) -> Result<crate::engine::EngineLaunchInfo, String> {
-    let info = manager.launch(&world, render_distance, backend)?;
-    info!("launch_engine_world -> pid {} world {}", info.pid, info.world);
-    Ok(info)
-}
-
-#[tauri::command(async)]
-pub fn engine_game_status(
-    world: String,
-    manager: State<'_, crate::engine::EngineManager>,
-) -> crate::engine::EngineGameStatus {
-    manager.status(&world)
-}
-
-#[tauri::command(async)]
-pub fn stop_engine_game(
-    world: String,
-    manager: State<'_, crate::engine::EngineManager>,
-) -> Result<bool, String> {
-    let stopped = manager.stop(&world)?;
-    info!("stop_engine_game -> {} world {}", stopped, world);
-    Ok(stopped)
-}
 
 #[tauri::command(async)]
 pub fn guest_profile() -> crate::guest::GuestProfile {
@@ -1146,46 +1201,6 @@ pub fn set_guest_name(name: String) -> Result<crate::guest::GuestProfile, String
     let profile = crate::guest::set_name(&name)?;
     info!("set_guest_name -> {}", profile.name);
     Ok(profile)
-}
-
-/// Opens the engine log file for a world in the system file manager.
-#[tauri::command(async)]
-pub fn open_engine_log(world: String) -> Result<String, String> {
-    let name = crate::engine::sanitize_world_name(&world)?;
-    // Log path is only known while the process is tracked; fall back to the
-    // newest log file for this world in data/engine/logs/.
-    let logs = crate::engine::engine_root()?.join("logs");
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if logs.is_dir() {
-        for entry in std::fs::read_dir(&logs).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let file = entry.file_name().to_string_lossy().to_string();
-            if file.starts_with(&format!("engine-{name}-")) && file.ends_with(".log") {
-                candidates.push(entry.path());
-            }
-        }
-    }
-    candidates.sort();
-    let path = candidates
-        .pop()
-        .ok_or_else(|| "лог игры ещё не создан".to_string())?;
-    let path_string = path.display().to_string();
-    #[cfg(windows)]
-    {
-        crate::procutil::no_window(&mut std::process::Command::new("cmd"))
-            .args(["/c", "start", "", &path_string])
-            .spawn()
-            .map_err(|error| format!("failed to open log: {error}"))?;
-    }
-    #[cfg(not(windows))]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(&path_string)
-            .spawn()
-            .map_err(|error| format!("failed to open log: {error}"))?;
-    }
-    info!("open_engine_log -> {}", path_string);
-    Ok(path_string)
 }
 
 // ---------------------------------------------------------------------------

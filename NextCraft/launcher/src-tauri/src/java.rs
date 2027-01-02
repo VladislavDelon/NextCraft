@@ -183,7 +183,7 @@ pub fn detect_java(java_dir: &Path, required_major: u32) -> Vec<JavaInfo> {
     found.sort_by(|a, b| {
         b.compatible
             .cmp(&a.compatible)
-            .then_with(|| b.spec_version.cmp(&a.spec_version))
+            .then_with(|| a.spec_version.cmp(&b.spec_version))
             .then_with(|| a.path.cmp(&b.path))
     });
     found

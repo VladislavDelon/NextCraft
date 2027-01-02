@@ -2,16 +2,21 @@ package net.nextcraft.skinmodel;
 
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.player.PlayerRenderer;
 import net.minecraft.client.resources.PlayerSkin;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
 import org.slf4j.Logger;
 
 import java.lang.reflect.Field;
@@ -38,7 +43,28 @@ public class SkinModelMod {
     public SkinModelMod(IEventBus modEventBus) {
         this.slim = readPreference();
         modEventBus.addListener(this::onAddLayers);
+        NeoForge.EVENT_BUS.addListener(this::onTitleScreenInit);
         LOGGER.info("NextCraft skin model preference: {}", slim ? "alex" : "steve");
+    }
+
+    /**
+     * Hides the "Minecraft Realms" button on the title screen — the launcher
+     * serves offline players, for whom Realms is dead UI.
+     */
+    private void onTitleScreenInit(ScreenEvent.Init.Post event) {
+        if (!(event.getScreen() instanceof TitleScreen)) return;
+        for (var listener : event.getListenersList()) {
+            if (!(listener instanceof AbstractWidget widget)) continue;
+            var contents = widget.getMessage().getContents();
+            if (contents instanceof TranslatableContents key) {
+                LOGGER.info("NextCraft: title screen button key = {}", key.getKey());
+                if (key.getKey() != null && (key.getKey().contains("online") || key.getKey().contains("realms"))) {
+                    widget.visible = false;
+                    widget.active = false;
+                    LOGGER.info("NextCraft: hid the title screen button {}", key.getKey());
+                }
+            }
+        }
     }
 
     private static boolean readPreference() {

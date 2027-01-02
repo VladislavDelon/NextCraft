@@ -670,14 +670,6 @@ fn build_tasks(ctx: &Ctx) -> Vec<Task> {
         }),
     ));
 
-    // ===== F. Engine =====
-    tasks.push((
-        "NextCraft Engine",
-        Box::new(|ctx, r| {
-            engine_checks(ctx, r);
-        }),
-    ));
-
     // ===== G. Users =====
     tasks.push((
         "Пользователи",
@@ -964,52 +956,6 @@ fn loader_checks(ctx: &Ctx, r: &mut Reporter) {
     }
     if checked == 0 {
         r.item("Моды", "info", "игровых конфигураций нет — проверка не требуется");
-    }
-}
-
-fn engine_checks(ctx: &Ctx, r: &mut Reporter) {
-    match crate::engine::resolve_engine_exe() {
-        Ok(p) if p.is_file() => r.item("Engine executable", "ok", p.display().to_string()),
-        Ok(p) => r.item("Engine executable", "error", format!("не найден: {}", p.display())),
-        Err(e) => r.item("Engine executable", "warn", e),
-    }
-    // Worlds dirs per user.
-    let mut total_worlds = 0usize;
-    let mut bad_meta = 0usize;
-    for (root, name) in &ctx.users {
-        let dir = root.join("engine").join("worlds");
-        if !dir.is_dir() {
-            continue;
-        }
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let wdir = entry.path();
-                if !wdir.is_dir() {
-                    continue;
-                }
-                total_worlds += 1;
-                let meta = wdir.join("world.json");
-                if meta.is_file() {
-                    if fs::read_to_string(&meta)
-                        .ok()
-                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                        .is_none()
-                    {
-                        bad_meta += 1;
-                    }
-                } else {
-                    bad_meta += 1;
-                }
-            }
-        }
-        let _ = name;
-    }
-    if total_worlds == 0 {
-        r.item("Миры Engine", "info", "миров нет");
-    } else if bad_meta > 0 {
-        r.item("Миры Engine", "warn", format!("{total_worlds} миров, {bad_meta} с проблемами метаданных"));
-    } else {
-        r.item("Миры Engine", "ok", format!("{total_worlds} миров, метаданные валидны"));
     }
 }
 

@@ -8,7 +8,6 @@ mod cache;
 mod commands;
 mod diagnostics;
 mod download;
-mod engine;
 mod extras;
 mod fabric;
 mod guest;
@@ -119,7 +118,6 @@ fn main() {
         })
         .manage(installer::InstallManager::new(data_root.clone()))
         .manage(launch::LaunchManager::new(data_root.clone()))
-        .manage(engine::EngineManager::new())
         .manage(health::HealthManager::new())
         .manage(cache::CacheManager::new())
         .manage(Some(log_manager))
@@ -142,6 +140,7 @@ fn main() {
             commands::get_active_instance,
             commands::detect_java,
             commands::validate_java_path,
+            commands::remove_java,
             commands::minecraft_versions,
             commands::minecraft_version_info,
             commands::start_minecraft_install,
@@ -186,14 +185,6 @@ fn main() {
             commands::export_modpack,
             commands::install_modpack,
             commands::create_instance_from_modpack,
-            commands::engine_status,
-            commands::list_engine_worlds,
-            commands::create_engine_world,
-            commands::delete_engine_world,
-            commands::launch_engine_world,
-            commands::engine_game_status,
-            commands::open_engine_log,
-            commands::stop_engine_game,
             commands::guest_profile,
             commands::set_guest_name,
             commands::list_worlds,

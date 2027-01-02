@@ -5,7 +5,6 @@ export type View =
   | 'mods'
   | 'worlds'
   | 'settings'
-  | 'engine'
   | 'account'
   | 'resourcepacks'
   | 'new'
@@ -369,55 +368,12 @@ export interface CreateModpackInput {
 }
 
 // ---------------------------------------------------------------------------
-// Guest profile + NextCraft Engine (Stage L9)
+// Guest profile
 // ---------------------------------------------------------------------------
 
 export interface GuestProfile {
   name: string;
   createdAt: string;
-}
-
-export interface EngineWorld {
-  name: string;
-  seed: number;
-  createdAt: string;
-  renderDistance: number | null;
-  backend: string | null;
-  savedChunks: number;
-  hasPlayerState: boolean;
-  sizeBytes?: number;
-}
-
-export interface EngineStatus {
-  exeFound: boolean;
-  exePath: string | null;
-  searchedPaths: string[];
-  dataDir: string;
-  worldsDir: string;
-}
-
-export interface EngineLaunchInfo {
-  world: string;
-  pid: number;
-  exePath: string;
-  logPath: string;
-}
-
-export interface EngineGameStatus {
-  world: string;
-  running: boolean;
-  pid: number | null;
-  state: string;
-  exitCode: number | null;
-  startedAt: string | null;
-  logPath: string | null;
-}
-
-export interface CreateEngineWorldInput {
-  name: string;
-  seed?: string | null;
-  renderDistance?: number | null;
-  backend?: string | null;
 }
 
 // ---------------------------------------------------------------------------

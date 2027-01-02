@@ -14,6 +14,7 @@ import {
   IconSliders,
 } from '../components/Icons';
 import { toastError, toastOk, useToastHistory } from '../components/Toast';
+import LaunchTimer from '../components/LaunchTimer';
 import {
   dataUsage,
   gameStats,
@@ -175,6 +176,8 @@ export default function HomePage({ onNavigate }: Props) {
     };
   }, [hero?.id, hero?.status]);
 
+  const [launchT0, setLaunchT0] = useState<number | null>(null);
+
   const handlePlay = async () => {
     if (!hero) return;
     if (hero.status !== 'installed') {
@@ -182,6 +185,7 @@ export default function HomePage({ onNavigate }: Props) {
       return;
     }
     setBusy(true);
+    setLaunchT0(Date.now());
     try {
       await launchGame(hero.id);
       recordLastLaunch(hero);
@@ -189,6 +193,7 @@ export default function HomePage({ onNavigate }: Props) {
       const s = await gameStatus(hero.id);
       if (s) setGame(s);
     } catch (err) {
+      setLaunchT0(null);
       toastError(String(err));
     } finally {
       setBusy(false);
@@ -335,6 +340,7 @@ export default function HomePage({ onNavigate }: Props) {
                 </option>
               ))}
             </select>
+            <LaunchTimer status={game} sinceMs={launchT0} />
             {heroRunning ? (
               <button type="button" className="button button--danger button--lg" onClick={handleStop}>
                 Остановить
@@ -356,15 +362,12 @@ export default function HomePage({ onNavigate }: Props) {
           <div className="hero__game">
             <div className="hero__tag">Начало работы</div>
             <h2 className="hero__title">Создайте первую конфигурацию</h2>
-            <p className="hero__subtitle">Vanilla, Fabric или NeoForge — или откройте NextCraft Engine.</p>
+            <p className="hero__subtitle">Vanilla, Fabric или NeoForge — изолированные конфигурации с модами.</p>
           </div>
           <div className="hero__actions">
             <button type="button" className="button button--primary hero__play" onClick={() => onNavigate('new')}>
               <IconPlay size={15} />
               Новая конфигурация
-            </button>
-            <button type="button" className="button button--ghost" onClick={() => onNavigate('engine')}>
-              NextCraft Engine
             </button>
           </div>
         </section>

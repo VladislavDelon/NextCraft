@@ -3,7 +3,6 @@ import { toastOk } from './components/Toast';
 import type {
   AppInfo,
   AuthStatus,
-  CreateEngineWorldInput,
   CreateInstanceInput,
   CreateModpackInput,
   CreateWorldInput,
@@ -20,10 +19,6 @@ import type {
   DevicePrompt,
   DuplicateInstanceInput,
   EnsureDataDirResult,
-  EngineGameStatus,
-  EngineLaunchInfo,
-  EngineStatus,
-  EngineWorld,
   GameDiagnostics,
   GameStatus,
   GuestProfile,
@@ -106,6 +101,10 @@ export function detectJava(mcVersion: string): Promise<JavaInfo[]> {
 
 export function validateJavaPath(path: string, mcVersion: string): Promise<JavaInfo> {
   return invoke<JavaInfo>('validate_java_path', { path, mcVersion });
+}
+
+export function removeJava(path: string): Promise<string> {
+  return invoke<string>('remove_java', { path });
 }
 
 export function minecraftVersions(): Promise<string[]> {
@@ -381,7 +380,7 @@ export function downloadModrinthModpack(
 }
 
 // ---------------------------------------------------------------------------
-// Guest profile + NextCraft Engine (Stage L9)
+// Guest profile
 // ---------------------------------------------------------------------------
 
 export function guestProfile(): Promise<GuestProfile> {
@@ -390,46 +389,6 @@ export function guestProfile(): Promise<GuestProfile> {
 
 export function setGuestName(name: string): Promise<GuestProfile> {
   return invoke<GuestProfile>('set_guest_name', { name });
-}
-
-export function engineStatus(): Promise<EngineStatus> {
-  return invoke<EngineStatus>('engine_status');
-}
-
-export function listEngineWorlds(): Promise<EngineWorld[]> {
-  return invoke<EngineWorld[]>('list_engine_worlds');
-}
-
-export function createEngineWorld(input: CreateEngineWorldInput): Promise<EngineWorld> {
-  return invoke<EngineWorld>('create_engine_world', { input });
-}
-
-export function deleteEngineWorld(name: string, confirmName: string): Promise<void> {
-  return invoke<void>('delete_engine_world', { name, confirmName });
-}
-
-export function launchEngineWorld(
-  world: string,
-  renderDistance?: number | null,
-  backend?: string | null,
-): Promise<EngineLaunchInfo> {
-  return invoke<EngineLaunchInfo>('launch_engine_world', {
-    world,
-    renderDistance: renderDistance ?? null,
-    backend: backend ?? null,
-  });
-}
-
-export function engineGameStatus(world: string): Promise<EngineGameStatus> {
-  return invoke<EngineGameStatus>('engine_game_status', { world });
-}
-
-export function stopEngineGame(world: string): Promise<boolean> {
-  return invoke<boolean>('stop_engine_game', { world });
-}
-
-export function openEngineLog(world: string): Promise<string> {
-  return invoke<string>('open_engine_log', { world });
 }
 
 // ---------------------------------------------------------------------------

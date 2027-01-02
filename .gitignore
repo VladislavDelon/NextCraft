@@ -16,3 +16,6 @@ uia.ps1
 winop.ps1
 wins.ps1
 nul
+.claude/
+.cursor/
+.devin/

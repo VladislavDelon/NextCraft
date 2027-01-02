@@ -73,6 +73,9 @@ struct ProcSlot {
     menu_secs: Option<f64>,
     /// Byte offset already scanned in the game log.
     log_offset: u64,
+    /// Never scan bytes before this offset — the log file is append-mode,
+    /// so the previous run's tail still sits there with its own marker.
+    log_floor: u64,
 }
 
 /// Persisted next to `instance.json` so a restarted launcher can find and
@@ -322,6 +325,7 @@ fn inject_fast_start(
     java_spec: u32,
     memory_mb: u32,
     user_jvm_args: &str,
+    use_cds: bool,
 ) {
     let user_picks_gc = user_jvm_args
         .split_whitespace()
@@ -344,10 +348,10 @@ fn inject_fast_start(
             flags.push("-XX:G1HeapRegionSize=32M".to_string());
         }
     }
-    if java_spec >= 19 {
-        // Dynamic AppCDS: the archive is written when the game exits and
-        // reused on the next start; the JVM regenerates it automatically
-        // whenever the classpath no longer matches.
+    // Dynamic AppCDS only pays off for Vanilla: modded classpaths always
+    // run with a module path, which disables the archive's optimized module
+    // handling anyway, and the exit-time dump just wastes seconds.
+    if java_spec >= 19 && use_cds {
         let cds_dir = data_root.join("cds");
         if fs::create_dir_all(&cds_dir).is_ok() {
             let archive = cds_dir.join(format!("{profile_id}.jsa"));
@@ -392,6 +396,22 @@ fn disable_early_window(game_dir: &Path) -> Result<(), String> {
         }
         content.push_str("earlyWindowProvider = \"dummyprovider\"\n");
     }
+    fs::write(&path, content)
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))
+}
+
+/// Writes `lang:ru_ru` into `options.txt` when the file has no language key
+/// yet, so fresh instances open in Russian out of the box.
+fn ensure_language(game_dir: &Path) -> Result<(), String> {
+    let path = game_dir.join("options.txt");
+    let mut content = fs::read_to_string(&path).unwrap_or_default();
+    if content.lines().any(|line| line.starts_with("lang:")) {
+        return Ok(());
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("lang:ru_ru\n");
     fs::write(&path, content)
         .map_err(|error| format!("failed to write {}: {error}", path.display()))
 }
@@ -699,6 +719,7 @@ impl LaunchManager {
                         spawned: None,
                         menu_secs: None,
                         log_offset: 0,
+                        log_floor: 0,
                     }));
                     self.inner
                         .processes
@@ -789,6 +810,9 @@ impl LaunchManager {
             // The log is append-mode across launches — scan only what this
             // run writes, or a stale marker reports a bogus instant time.
             log_offset: fs::metadata(&plan.log_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
+            log_floor: fs::metadata(&plan.log_path)
                 .map(|meta| meta.len())
                 .unwrap_or(0),
         }));
@@ -973,13 +997,18 @@ impl LaunchManager {
         )
         .map_err(|error| format!("failed to parse asset index: {error}"))?;
         let objects_dir = self.mc_root().join("assets").join("objects");
-        for object in minecraft::asset_objects(&index_json) {
-            let prefix = &object.hash[..2.min(object.hash.len())];
-            if !objects_dir.join(prefix).join(&object.hash).exists() {
-                return Err(format!(
-                    "missing asset object {}; reinstall Minecraft",
-                    object.hash
-                ));
+        // A matching verify marker means every asset object was already
+        // confirmed present during the full check that wrote it — rescanning
+        // ~5k files through the filesystem on every launch costs seconds.
+        if !verified {
+            for object in minecraft::asset_objects(&index_json) {
+                let prefix = &object.hash[..2.min(object.hash.len())];
+                if !objects_dir.join(prefix).join(&object.hash).exists() {
+                    return Err(format!(
+                        "missing asset object {}; reinstall Minecraft",
+                        object.hash
+                    ));
+                }
             }
         }
         if !verified {
@@ -1021,10 +1050,14 @@ impl LaunchManager {
             }
         }
 
+        let t_launch = Instant::now();
         let (profile_id, version_json) = self.load_profile(&instance)?;
         self.check_installed(&instance, &mc_version, &profile_id, &version_json)?;
+        tracing::info!("launch {instance_id}: profile+check_installed {:?}", t_launch.elapsed());
+        let t = Instant::now();
         self.ensure_natives(&version_json, &mc_version)?;
         let java_info = self.resolve_java(&instance, &version_json)?;
+        tracing::info!("launch {instance_id}: natives+java {:?}", t.elapsed());
         let java = PathBuf::from(&java_info.path);
         let memory_mb = if instance.memory_settings.mode == "auto" {
             crate::system::recommended_memory_mb(&crate::system::detect())
@@ -1063,6 +1096,7 @@ impl LaunchManager {
         }
         // Defaults land before the user's own jvmArgs so conflicting
         // -XX/-D options the user set keep winning (later args win).
+        tracing::info!("launch {instance_id}: plan+settings {:?}", t_launch.elapsed());
         inject_fast_start(
             &mut plan.args,
             &self.inner.data_root,
@@ -1070,6 +1104,7 @@ impl LaunchManager {
             java_info.spec_version,
             memory_mb,
             &user_jvm_args,
+            matches!(instance.loader_type, Some(LoaderType::Vanilla)),
         );
         // NeoForge's early loading window ("Scanning mod candidates") is
         // hidden via fml.toml — the game's own window opens when ready.
@@ -1077,6 +1112,9 @@ impl LaunchManager {
             if let Err(error) = disable_early_window(&plan.cwd) {
                 tracing::warn!("{error}");
             }
+        }
+        if let Err(error) = ensure_language(&plan.cwd) {
+            tracing::warn!("{error}");
         }
         // A broken branding pack must not stop the game from starting.
         if let Err(error) = crate::extras::apply_menu(&plan.cwd) {
@@ -1373,7 +1411,7 @@ fn scan_menu_marker(guard: &mut ProcSlot) {
     if len <= guard.log_offset {
         return;
     }
-    let start = guard.log_offset.saturating_sub(256);
+    let start = guard.log_offset.saturating_sub(256).max(guard.log_floor);
     let Ok(mut file) = fs::File::open(&guard.log_path) else {
         return;
     };
@@ -1392,6 +1430,12 @@ fn scan_menu_marker(guard: &mut ProcSlot) {
 }
 
 fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
+    #[cfg(windows)]
+    {
+        let pid = slot.lock().expect("slot lock").pid;
+        let icon_root = data_root.clone();
+        thread::spawn(move || brand_game_window(pid, icon_root));
+    }
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(500));
         let mut guard = slot.lock().expect("slot lock");
@@ -1431,6 +1475,87 @@ fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
         let _ = fs::remove_file(state_path);
         break;
     });
+}
+
+/// Brands the game's top-level window with the launcher icon — Minecraft
+/// otherwise shows its own grass-block icon on the taskbar.
+#[cfg(windows)]
+fn brand_game_window(pid: u32, data_root: PathBuf) {
+    use std::ptr::null_mut;
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+        LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON,
+    };
+
+    unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let data = &mut *(lparam as *mut (u32, Vec<HWND>));
+        let mut owner = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == data.0 && IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+            data.1.push(hwnd);
+        }
+        1
+    }
+
+    let icon_dir = data_root.join("icons");
+    if fs::create_dir_all(&icon_dir).is_err() {
+        return;
+    }
+    let icon_path = icon_dir.join("nextcraft.ico");
+    if !icon_path.exists()
+        && fs::write(&icon_path, include_bytes!("../icons/icon.ico")).is_err()
+    {
+        return;
+    }
+    let wide: Vec<u16> = icon_path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let big = unsafe { LoadImageW(null_mut(), wide.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE) };
+    let small = unsafe { LoadImageW(null_mut(), wide.as_ptr(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE) };
+    if big.is_null() && small.is_null() {
+        return;
+    }
+
+    loop {
+        let alive = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                false
+            } else {
+                CloseHandle(handle);
+                true
+            }
+        };
+        if !alive {
+            break;
+        }
+        let mut found: (u32, Vec<HWND>) = (pid, Vec::new());
+        unsafe {
+            EnumWindows(Some(collect), &mut found as *mut _ as LPARAM);
+            for hwnd in &found.1 {
+                if !big.is_null() {
+                    SendMessageW(*hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
+                }
+                if !small.is_null() {
+                    SendMessageW(*hwnd, WM_SETICON, ICON_SMALL as usize, small as isize);
+                }
+            }
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    unsafe {
+        if !big.is_null() {
+            DestroyIcon(big);
+        }
+        if !small.is_null() {
+            DestroyIcon(small);
+        }
+    }
 }
 
 /// Returns true while `pid` refers to a live process.
@@ -1565,6 +1690,7 @@ pub(crate) fn spawn_for_test(
         spawned: None,
         menu_secs: None,
         log_offset: 0,
+        log_floor: 0,
     }));
     manager
         .inner
@@ -2137,6 +2263,7 @@ mod tests {
             spawned: None,
             menu_secs: None,
             log_offset: 0,
+            log_floor: 0,
         }));
         manager
             .inner

@@ -160,12 +160,6 @@ pub fn system_checks(data_root: &Path, user_root: Option<&Path>) -> DiagnosticsR
         _ => r.push("Статистика сессий", "info", "нет данных"),
     }
 
-    // Engine exe.
-    match crate::engine::resolve_engine_exe() {
-        Ok(p) => r.push("NextCraft Engine", "ok", p.display().to_string()),
-        Err(e) => r.push("NextCraft Engine", "warn", e),
-    }
-
     r
 }
 

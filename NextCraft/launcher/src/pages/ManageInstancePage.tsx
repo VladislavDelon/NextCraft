@@ -3,15 +3,14 @@ import EmptyState from '../components/EmptyState';
 import InstallPanel from '../components/InstallPanel';
 import LaunchPanel from '../components/LaunchPanel';
 import ModsPanel from '../components/ModsPanel';
-import { engineStatus, listEngineWorlds, updateInstanceSettings } from '../api';
+import { updateInstanceSettings } from '../api';
 import DeleteInstanceModal from '../components/DeleteInstanceModal';
-import type { EngineStatus, EngineWorld, GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
+import type { GameType, Instance, InstanceStatus, LoaderType, UpdateSettingsPatch } from '../types';
 
 interface Props {
   instance: Instance | null;
   onBack: () => void;
   onOpenCatalog?: () => void;
-  onOpenEngine?: () => void;
 }
 
 const BASE_TABS = ['Моды', 'Конфиги', 'Миры', 'Логи', 'Настройки'] as const;
@@ -34,15 +33,12 @@ const LOADER_LABELS: Record<LoaderType, string> = {
 };
 
 function subtitle(instance: Instance): string {
-  if (instance.game_type === 'nextcraft_engine') {
-    return 'NextCraft Engine · в разработке';
-  }
   const loader = instance.loader_type ? LOADER_LABELS[instance.loader_type] : '—';
   const loaderVersion = instance.loader_version ? ` ${instance.loader_version}` : '';
   return `Minecraft ${instance.minecraft_version ?? '—'} · ${loader}${loaderVersion}`;
 }
 
-export default function ManageInstancePage({ instance, onBack, onOpenCatalog, onOpenEngine }: Props) {
+export default function ManageInstancePage({ instance, onBack, onOpenCatalog }: Props) {
   const [deleting, setDeleting] = useState(false);
   const [tab, setTab] = useState<string>('Моды');
   const [current, setCurrent] = useState<Instance | null>(instance);
@@ -52,8 +48,6 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [engineInfo, setEngineInfo] = useState<EngineStatus | null>(null);
-  const [engineWorlds, setEngineWorlds] = useState<EngineWorld[]>([]);
 
   useEffect(() => {
     setCurrent(instance);
@@ -62,13 +56,6 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
     setMemoryMode(instance?.memory_settings.mode === 'auto' ? 'auto' : 'manual');
     setMessage(null);
     setError(null);
-    if (instance?.game_type === 'nextcraft_engine') {
-      engineStatus().then(setEngineInfo).catch(() => setEngineInfo(null));
-      listEngineWorlds().then(setEngineWorlds).catch(() => setEngineWorlds([]));
-    } else {
-      setEngineInfo(null);
-      setEngineWorlds([]);
-    }
   }, [instance]);
 
   if (!current) {
@@ -85,9 +72,19 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
   }
 
   const isOriginal = current.game_type === 'minecraft_original';
-  const tabs = isOriginal
-    ? [...BASE_TABS.slice(0, 4), 'Установка', ...BASE_TABS.slice(4)]
-    : [...BASE_TABS];
+  if (!isOriginal) {
+    return (
+      <div className="page">
+        <EmptyState
+          title="Конфигурация не поддерживается"
+          description="NextCraft Engine выведен из лаунчера. Эта конфигурация сохранена, но управлять ею здесь нельзя."
+          actionLabel="К конфигурациям"
+          onAction={onBack}
+        />
+      </div>
+    );
+  }
+  const tabs = [...BASE_TABS.slice(0, 4), 'Установка', ...BASE_TABS.slice(4)];
   const memoryValue = Number(memoryMb);
   const memoryValid =
     memoryMode === 'auto' ||
@@ -159,53 +156,19 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
       </div>
 
       <div className="panel tab-panel">
-        {tab === 'Моды' && isOriginal && (
+        {tab === 'Моды' && (
           <ModsPanel instance={current} onOpenCatalog={onOpenCatalog} />
-        )}
-        {tab === 'Моды' && !isOriginal && (
-          <EmptyState
-            title="Модов пока нет"
-            description="Управление модами движка появится вместе с реализацией NextCraft Engine."
-          />
         )}
         {tab === 'Конфиги' && (
           <EmptyState title="Конфиги" description={`Файлы конфигурации сборки: ${current.game_directory}/config.`} />
         )}
-        {tab === 'Миры' && isOriginal && (
+        {tab === 'Миры' && (
           <EmptyState title="Миры" description={`Сохранения сборки: ${current.game_directory}/saves.`} />
-        )}
-        {tab === 'Миры' && !isOriginal && (
-          <div className="settings-list">
-            <p className="muted">
-              Миры NextCraft Engine хранятся в <span className="mono">data/engine/worlds/</span> и
-              управляются в разделе «NextCraft Engine» — там создаются новые миры, выбирается seed
-              и запускается игра.
-            </p>
-            {engineWorlds.length > 0 && (
-              <div className="settings-list">
-                {engineWorlds.map((world) => (
-                  <div className="settings-row" key={world.name}>
-                    <span>{world.name}</span>
-                    <span className="mono muted">
-                      seed {world.seed} · {world.savedChunks} чанков
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-            {onOpenEngine && (
-              <div className="form__footer">
-                <button type="button" className="button button--primary" onClick={onOpenEngine}>
-                  Открыть NextCraft Engine
-                </button>
-              </div>
-            )}
-          </div>
         )}
         {tab === 'Логи' && (
           <EmptyState title="Логи" description={`Логи сборки: ${current.game_directory}/logs.`} />
         )}
-        {tab === 'Установка' && isOriginal && (
+        {tab === 'Установка' && (
           <>
             <InstallPanel instance={current} onInstanceUpdated={setCurrent} />
             <LaunchPanel instance={current} />
@@ -226,74 +189,33 @@ export default function ManageInstancePage({ instance, onBack, onOpenCatalog, on
               <span className="mono">{current.updated_at}</span>
             </div>
 
-            {isOriginal ? (
-              <>
-                <div className="field">
-                  <label htmlFor="mc-version">Версия Minecraft</label>
-                  <input id="mc-version" className="input" value={current.minecraft_version ?? ''} disabled />
-                </div>
-                <div className="field">
-                  <label htmlFor="loader-info">Загрузчик</label>
-                  <input
-                    id="loader-info"
-                    className="input"
-                    value={
-                      current.loader_type
-                        ? `${LOADER_LABELS[current.loader_type]}${current.loader_version ? ` ${current.loader_version}` : ''}`
-                        : ''
-                    }
-                    disabled
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="java-path">Путь к Java</label>
-                  <input
-                    id="java-path"
-                    className="input mono"
-                    value={javaPath}
-                    onChange={(event) => setJavaPath(event.target.value)}
-                    placeholder="Авто (Java 21 для Minecraft 1.21.1)"
-                  />
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="field">
-                  <label htmlFor="engine-version">Версия движка</label>
-                  <input
-                    id="engine-version"
-                    className="input"
-                    value={current.engine_settings?.runtime_version ?? '0.1.0 (prototype)'}
-                    disabled
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="runtime-path">Runtime path</label>
-                  <input
-                    id="runtime-path"
-                    className="input mono"
-                    value={engineInfo?.exePath ?? current.engine_settings?.runtime_path ?? ''}
-                    placeholder={engineInfo ? '' : 'nextcraft-engine.exe не найден'}
-                    disabled
-                  />
-                </div>
-                {!engineInfo?.exeFound && (
-                  <p className="notice notice--error">
-                    Движок не найден. Соберите его в NextCraft/engine или положите exe в
-                    data/engine/bin/.
-                  </p>
-                )}
-                <div className="field">
-                  <label htmlFor="user-data">Пользовательские данные</label>
-                  <input
-                    id="user-data"
-                    className="input mono"
-                    value={current.engine_settings?.user_data_dir ?? 'nextcraft'}
-                    disabled
-                  />
-                </div>
-              </>
-            )}
+            <div className="field">
+              <label htmlFor="mc-version">Версия Minecraft</label>
+              <input id="mc-version" className="input" value={current.minecraft_version ?? ''} disabled />
+            </div>
+            <div className="field">
+              <label htmlFor="loader-info">Загрузчик</label>
+              <input
+                id="loader-info"
+                className="input"
+                value={
+                  current.loader_type
+                    ? `${LOADER_LABELS[current.loader_type]}${current.loader_version ? ` ${current.loader_version}` : ''}`
+                    : ''
+                }
+                disabled
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="java-path">Путь к Java</label>
+              <input
+                id="java-path"
+                className="input mono"
+                value={javaPath}
+                onChange={(event) => setJavaPath(event.target.value)}
+                placeholder="Авто (Java 21 для Minecraft 1.21.1)"
+              />
+            </div>
 
             <div className="field">
               <label htmlFor="memory-mode">Режим памяти</label>
