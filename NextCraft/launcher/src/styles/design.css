@@ -904,6 +904,14 @@ button:focus-visible,
   font-size: 0.75rem;
 }
 
+.account-chip__text > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.88rem;
+  letter-spacing: 0.02em;
+}
+
 .account-chip__text > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1260,6 +1268,86 @@ button:focus-visible,
   min-width: 0;
 }
 
+.cape-market {
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  max-height: 300px;
+}
+
+.cape-choice__img {
+  width: 44px;
+  height: 70px;
+  object-fit: cover;
+  image-rendering: pixelated;
+  border-radius: 4px;
+  background: var(--bg);
+}
+
+.skin3d-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.skin3d {
+  display: block;
+  border-radius: var(--radius);
+  background:
+    radial-gradient(80% 70% at 50% 35%, rgb(var(--accent-rgb) / 0.12), transparent),
+    var(--bg-soft);
+  cursor: grab;
+  touch-action: none;
+}
+
+.skin3d:active {
+  cursor: grabbing;
+}
+
+/* Shows the back region (x 1-11, y 1-17) of a full 64×32 cape texture. */
+.cape-crop {
+  display: inline-block;
+  overflow: hidden;
+  position: relative;
+  aspect-ratio: 10 / 16;
+  border-radius: 4px;
+}
+
+.cape-crop img {
+  position: absolute;
+  width: 640%;
+  height: auto;
+  aspect-ratio: 2 / 1;
+  left: -10%;
+  top: -6.25%;
+  image-rendering: pixelated;
+  max-width: none;
+}
+
+.cape-crop--card {
+  height: 48px;
+  vertical-align: middle;
+  background: var(--bg);
+}
+
+.skin-preview-cape {
+  position: relative;
+  display: inline-block;
+}
+
+.skin-preview-cape__img {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  height: 58%;
+  transform: translateX(-50%);
+  z-index: 0;
+}
+
+.skin-preview-cape canvas {
+  position: relative;
+  z-index: 1;
+}
+
 .skin-picker__preview {
   grid-auto-flow: column;
   align-content: center;
@@ -1427,6 +1515,84 @@ button:focus-visible,
 
 .profile__body p {
   margin: 0;
+}
+
+.phonk-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: linear-gradient(135deg, rgb(var(--accent-rgb) / 0.08), transparent);
+}
+
+.phonk-toggle__label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.phonk-toggle__label strong {
+  letter-spacing: 0.08em;
+  background: linear-gradient(90deg, #c084fc, #7c3aed);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.phonk-lasers {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  overflow: hidden;
+  pointer-events: none;
+  display: none;
+  mix-blend-mode: screen;
+}
+
+:root[data-phonk='on'] .phonk-lasers {
+  display: block;
+}
+
+.phonk-lasers__beam {
+  position: absolute;
+  top: -12%;
+  width: 90px;
+  height: 135%;
+  transform-origin: top center;
+  background:
+    linear-gradient(
+      to bottom,
+      hsl(var(--beam-hue, 265) 95% 72% / 0.85),
+      hsl(var(--beam-hue, 265) 90% 60% / 0.25) 55%,
+      transparent 90%
+    );
+  filter: blur(9px);
+  opacity: 0.3;
+  animation: phonk-sweep ease-in-out infinite alternate;
+}
+
+@keyframes phonk-sweep {
+  0% {
+    transform: rotate(-32deg) translateX(-12vw);
+    opacity: 0.18;
+  }
+  45% {
+    opacity: 0.42;
+  }
+  100% {
+    transform: rotate(34deg) translateX(12vw);
+    opacity: 0.26;
+  }
+}
+
+:root[data-motion='off'] .phonk-lasers__beam {
+  animation: none;
+  opacity: 0.15;
 }
 
 /* Russian descriptions are longer: give grid tiles a second line. */

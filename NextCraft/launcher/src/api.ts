@@ -514,6 +514,69 @@ export function playerSkin(): Promise<number[] | null> {
   return invoke<number[] | null>('player_skin');
 }
 
+// ------------------------------------------------------------------ friends
+
+export interface FriendEntry {
+  login: string;
+  since: number;
+}
+
+export interface FriendList {
+  friends: FriendEntry[];
+  incoming: FriendEntry[];
+  outgoing: FriendEntry[];
+}
+
+export interface GameInvite {
+  id: number;
+  fromLogin: string;
+  text: string;
+  sentAt: number;
+}
+
+export function friendsList(): Promise<FriendList> {
+  return invoke<FriendList>('friends_list');
+}
+
+export function friendRequest(login: string): Promise<void> {
+  return invoke<void>('friend_request', { login });
+}
+
+export function friendAccept(login: string): Promise<void> {
+  return invoke<void>('friend_accept', { login });
+}
+
+export function friendDecline(login: string): Promise<void> {
+  return invoke<void>('friend_decline', { login });
+}
+
+export function friendRemove(login: string): Promise<void> {
+  return invoke<void>('friend_remove', { login });
+}
+
+export function friendInvite(login: string, text: string): Promise<void> {
+  return invoke<void>('friend_invite', { login, text });
+}
+
+export function invitesList(): Promise<{ invites: GameInvite[] }> {
+  return invoke<{ invites: GameInvite[] }>('invites_list');
+}
+
+// ------------------------------------------------------------------ cape
+
+export function setCape(png: number[]): Promise<void> {
+  return invoke<void>('set_cape', { png });
+}
+
+export function clearCape(): Promise<void> {
+  return invoke<void>('clear_cape');
+}
+
+/** PNG bytes of the active user's cape, when present. */
+export function playerCape(): Promise<number[] | null> {
+  return invoke<number[] | null>('player_cape');
+}
+
 export function deleteAccountEverywhere(userId: string, password: string): Promise<void> {
   return invoke<void>('delete_account_everywhere', { userId, password });
 }
@@ -757,4 +820,20 @@ export function musicRead(file: string): Promise<ArrayBuffer> {
 
 export function openMusicFolder(): Promise<void> {
   return invoke<void>('open_music_folder');
+}
+
+export function setPhonk(enabled: boolean): Promise<void> {
+  return invoke<void>('set_phonk', { enabled });
+}
+
+export function capeUnlocked(): Promise<boolean> {
+  return invoke<boolean>('cape_unlocked');
+}
+
+export function unlockCape(): Promise<void> {
+  return invoke<void>('unlock_cape');
+}
+
+export function getPhonk(): Promise<boolean> {
+  return invoke<boolean>('get_phonk');
 }

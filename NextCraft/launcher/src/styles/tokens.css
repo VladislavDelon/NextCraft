@@ -57,6 +57,20 @@
   --dur: 160ms;
 }
 
+:root[data-phonk='on'] {
+  --bg: #0d0518;
+  --bg-soft: #150a24;
+  --panel: #1a0f2e;
+  --card: #201238;
+  --card-hover: #2a1747;
+  --card-2: #241340;
+  --border: rgba(167, 139, 250, 0.12);
+  --border-strong: rgba(167, 139, 250, 0.25);
+  --text: #eee8ff;
+  --muted: #a79cc4;
+  --faint: #7a6d99;
+}
+
 :root[data-theme='light'] {
   color-scheme: light;
   --bg: #eef1f6;

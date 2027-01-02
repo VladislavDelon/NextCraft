@@ -1006,6 +1006,113 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Friends and capes (account service)
+// ---------------------------------------------------------------------------
+
+fn remote_err(e: crate::remote::RemoteError) -> String {
+    match e {
+        crate::remote::RemoteError::Offline => "нет связи с сервером".to_string(),
+        crate::remote::RemoteError::Rejected(message) => message,
+    }
+}
+
+/// Bearer token of the active user; only online accounts have one.
+fn online_token() -> Result<String, String> {
+    let root = paths::data_root()?;
+    let info = current_user()?.ok_or_else(|| "нет активного пользователя".to_string())?;
+    let record = load_user(&root, &info.id)?;
+    if !record.online {
+        return Err("друзья и приглашения доступны для аккаунтов NextCraft".to_string());
+    }
+    record
+        .token
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "нет активной сессии — войдите заново".to_string())
+}
+
+pub fn friends_list() -> Result<serde_json::Value, String> {
+    crate::remote::list_friends(&online_token()?).map_err(remote_err)
+}
+
+pub fn friend_request(login: &str) -> Result<(), String> {
+    crate::remote::friend_request(&online_token()?, login.trim()).map_err(remote_err)
+}
+
+pub fn friend_accept(login: &str) -> Result<(), String> {
+    crate::remote::friend_accept(&online_token()?, login.trim()).map_err(remote_err)
+}
+
+pub fn friend_decline(login: &str) -> Result<(), String> {
+    crate::remote::friend_decline(&online_token()?, login.trim()).map_err(remote_err)
+}
+
+pub fn friend_remove(login: &str) -> Result<(), String> {
+    crate::remote::friend_remove(&online_token()?, login.trim()).map_err(remote_err)
+}
+
+pub fn friend_invite(login: &str, text: &str) -> Result<(), String> {
+    crate::remote::friend_invite(&online_token()?, login.trim(), text.trim()).map_err(remote_err)
+}
+
+pub fn invites_list() -> Result<serde_json::Value, String> {
+    crate::remote::list_invites(&online_token()?).map_err(remote_err)
+}
+
+/// Stores a cape PNG locally (the skin-model mod reads it at game start) and
+/// uploads it to the account when online, like the skin sync does.
+pub fn set_cape(png: &[u8]) -> Result<(), String> {
+    if png.len() < 40 || png.len() > MAX_SKIN_BYTES || !png.starts_with(&[0x89, 0x50, 0x4e, 0x47]) {
+        return Err("плащ должен быть PNG-файлом".to_string());
+    }
+    let path = crate::extras::cape_path(&active_user_root()?);
+    fs::write(&path, png).map_err(|e| format!("write cape.png: {e}"))?;
+    if let Ok(token) = online_token() {
+        let _ = crate::remote::upload_cape(&token, png);
+    }
+    Ok(())
+}
+
+/// Whether the active account owns the cape feature (bought in the shop).
+pub fn cape_unlocked() -> Result<bool, String> {
+    Ok(crate::extras::cape_unlocked(&active_user_root()?))
+}
+
+/// Marks the cape feature as owned; the shop calls this after a purchase.
+pub fn unlock_cape() -> Result<(), String> {
+    crate::extras::unlock_cape_feature(&active_user_root()?).map_err(|e| e.to_string())
+}
+
+pub fn clear_cape() -> Result<(), String> {
+    let path = crate::extras::cape_path(&active_user_root()?);
+    let _ = fs::remove_file(&path);
+    if let Ok(token) = online_token() {
+        let _ = crate::remote::delete_cape(&token);
+    }
+    Ok(())
+}
+
+/// The active user's cape bytes; pulls the server copy when none is local.
+pub fn player_cape() -> Result<Option<Vec<u8>>, String> {
+    let user_root = active_user_root()?;
+    let path = crate::extras::cape_path(&user_root);
+    if let Ok(png) = fs::read(&path) {
+        if !png.is_empty() {
+            return Ok(Some(png));
+        }
+    }
+    let Ok(token) = online_token() else {
+        return Ok(None);
+    };
+    match crate::remote::download_cape(&token) {
+        Ok(Some(png)) => {
+            let _ = fs::write(&path, &png);
+            Ok(Some(png))
+        }
+        _ => Ok(None),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 

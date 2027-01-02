@@ -35,6 +35,8 @@ export interface UiPrefs {
   background: 'sunset' | 'mountains' | 'aurora' | 'custom';
   /** Data URL of the user's own home background. */
   customBackground?: string;
+  /** Phonk mode: violet UI everywhere plus the phonk track on repeat. */
+  phonk: boolean;
 }
 
 export const ACCENTS = [
@@ -53,6 +55,10 @@ export const BACKGROUNDS = [
 
 const KEY = 'nextcraft.ui';
 export const UI_PREFS_EVENT = 'nextcraft:ui-prefs';
+
+export const PHONK_ACCENT = '#8b5cf6';
+export const PHONK_TRACK = 'addiction Slowed - LONOWN, Asenssia.mp3';
+const PHONK_BG = 'radial-gradient(120% 90% at 50% 0%, #2a0a4a 0%, #160426 45%, #0a0114 100%)';
 
 /** Art file for a built-in background; the animated variant when enabled. */
 export function backgroundArt(id: string, prefs: Pick<UiPrefs, 'animatedBg' | 'motion'>): string {
@@ -77,6 +83,7 @@ const DEFAULTS: UiPrefs = {
   theme: 'dark',
   accent: ACCENTS[0].color,
   background: 'sunset',
+  phonk: false,
 };
 const lightQuery = window.matchMedia('(prefers-color-scheme: light)');
 
@@ -128,15 +135,19 @@ export function applyUiPrefs(prefs: UiPrefs): void {
   root.dataset.winter = flag(prefs.winter);
   const light = prefs.theme === 'light' || (prefs.theme === 'system' && lightQuery.matches);
   root.dataset.theme = light ? 'light' : 'dark';
+  root.dataset.phonk = flag(prefs.phonk);
 
   const set = (name: string, value: string) => root.style.setProperty(name, value);
   set('--speed', SPEEDS[prefs.speed] ?? '1');
-  set('--accent-rgb', mix(prefs.accent, 0).join(' '));
-  set('--accent', prefs.accent);
-  set('--accent-2', `rgb(${mix(prefs.accent, light ? -0.45 : 0.3).join(' ')})`);
-  set('--accent-strong', `rgb(${mix(prefs.accent, -0.2).join(' ')})`);
+  const accent = prefs.phonk ? PHONK_ACCENT : prefs.accent;
+  set('--accent-rgb', mix(accent, 0).join(' '));
+  set('--accent', accent);
+  set('--accent-2', `rgb(${mix(accent, light ? -0.45 : 0.3).join(' ')})`);
+  set('--accent-strong', `rgb(${mix(accent, -0.2).join(' ')})`);
   const custom = prefs.background === 'custom' && prefs.customBackground;
-  set('--home-bg', `url("${custom || backgroundArt(prefs.background === 'custom' ? 'sunset' : prefs.background, prefs)}")`);
+  set('--home-bg', prefs.phonk
+    ? PHONK_BG
+    : `url("${custom || backgroundArt(prefs.background === 'custom' ? 'sunset' : prefs.background, prefs)}")`);
 }
 
 export function saveUiPrefs(prefs: UiPrefs): void {

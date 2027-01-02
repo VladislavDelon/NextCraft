@@ -364,6 +364,70 @@ fn run_elevated(cmdline: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ friends
+
+#[tauri::command(async)]
+pub fn friends_list() -> Result<Value, String> {
+    crate::users::friends_list()
+}
+
+#[tauri::command(async)]
+pub fn friend_request(login: String) -> Result<(), String> {
+    crate::users::friend_request(&login)
+}
+
+#[tauri::command(async)]
+pub fn friend_accept(login: String) -> Result<(), String> {
+    crate::users::friend_accept(&login)
+}
+
+#[tauri::command(async)]
+pub fn friend_decline(login: String) -> Result<(), String> {
+    crate::users::friend_decline(&login)
+}
+
+#[tauri::command(async)]
+pub fn friend_remove(login: String) -> Result<(), String> {
+    crate::users::friend_remove(&login)
+}
+
+#[tauri::command(async)]
+pub fn friend_invite(login: String, text: String) -> Result<(), String> {
+    crate::users::friend_invite(&login, &text)
+}
+
+#[tauri::command(async)]
+pub fn invites_list() -> Result<Value, String> {
+    crate::users::invites_list()
+}
+
+// ------------------------------------------------------------------ cape
+
+#[tauri::command(async)]
+pub fn set_cape(png: Vec<u8>) -> Result<(), String> {
+    crate::users::set_cape(&png)
+}
+
+#[tauri::command(async)]
+pub fn clear_cape() -> Result<(), String> {
+    crate::users::clear_cape()
+}
+
+#[tauri::command(async)]
+pub fn player_cape() -> Result<Option<Vec<u8>>, String> {
+    crate::users::player_cape()
+}
+
+#[tauri::command(async)]
+pub fn cape_unlocked() -> Result<bool, String> {
+    crate::users::cape_unlocked()
+}
+
+#[tauri::command(async)]
+pub fn unlock_cape() -> Result<(), String> {
+    crate::users::unlock_cape()
+}
+
 #[tauri::command(async)]
 pub fn minecraft_versions() -> Result<Vec<String>, String> {
     let client = http_agent();
@@ -1158,6 +1222,27 @@ pub fn open_music_folder() -> Result<(), String> {
     let dir = crate::paths::data_root()?.join("music");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     open_path_in_explorer(&dir)
+}
+
+/// Phonk mode flag, persisted next to `data/` so `extras::apply_menu` picks it
+/// up at launch without asking the frontend.
+#[tauri::command(async)]
+pub fn set_phonk(enabled: bool) -> Result<(), String> {
+    let flag = crate::paths::data_root()?.join("phonk.flag");
+    if enabled {
+        std::fs::write(&flag, b"on").map_err(|e| e.to_string())
+    } else {
+        match std::fs::remove_file(&flag) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_phonk() -> Result<bool, String> {
+    Ok(crate::paths::data_root()?.join("phonk.flag").is_file())
 }
 
 #[tauri::command(async)]

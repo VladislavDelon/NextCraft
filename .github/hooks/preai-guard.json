@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "type": "command",
+        "command": "node C:/Users/Vladislav/.preai/guard/cli.js --host copilot",
+        "bash": "node C:/Users/Vladislav/.preai/guard/cli.js --host copilot",
+        "powershell": "node C:/Users/Vladislav/.preai/guard/cli.js --host copilot; exit $LASTEXITCODE",
+        "windows": "node C:/Users/Vladislav/.preai/guard/cli.js --host copilot; exit $LASTEXITCODE",
+        "timeout": 90,
+        "timeoutSec": 90
+      }
+    ]
+  }
+}

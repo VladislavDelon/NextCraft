@@ -2114,6 +2114,13 @@ select {
   position: relative;
 }
 
+.sidebar__version {
+  font-size: 11px;
+  color: var(--muted);
+  text-align: center;
+  padding: 6px 0 2px;
+}
+
 .sidebar__brand::after {
   content: "";
   position: absolute;

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import Logo from '../components/Logo';
 import {
   IconImage,
@@ -40,6 +40,27 @@ const NAV: NavEntry[] = [
   { id: 'settings', label: 'Настройки', icon: IconGear },
 ];
 
+/** Shrink-to-fit account name: long nicknames stay on one line. */
+function FitName({ text }: { text: string }) {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.fontSize = '';
+      let size = parseFloat(getComputedStyle(el).fontSize) || 14;
+      while (el.scrollWidth > el.clientWidth && size > 8) {
+        size -= 0.5;
+        el.style.fontSize = `${size}px`;
+      }
+    };
+    fit();
+    const timer = window.setTimeout(fit, 300); // re-fit once webfonts settle
+    return () => window.clearTimeout(timer);
+  }, [text]);
+  return <strong ref={ref}>{text}</strong>;
+}
+
 export default function AppLayout({
   active,
   onNavigate,
@@ -77,14 +98,11 @@ export default function AppLayout({
         >
           <SkinHead userId={accountId} />
           <span className="account-chip__text">
-            <strong>NEXTCRAFT</strong>
-            <span className="muted">
-              {accountLabel}
-              {accountIsGuest ? ' (гость)' : ''}
-            </span>
+            <FitName text={accountLabel ?? ''} />
+            {accountIsGuest && <span className="muted">гость</span>}
           </span>
-          <IconGear size={15} />
         </button>
+        {appInfo && <div className="sidebar__version">NextCraft v{appInfo.appVersion}</div>}
       </aside>
       <main className="main">
         {backendError && <div className="backend-error">Backend: {backendError}</div>}

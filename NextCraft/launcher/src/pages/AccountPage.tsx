@@ -1,21 +1,37 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
+import CapeMarket from '../components/CapeMarket';
+import FriendsSection from '../components/FriendsSection';
 import SectionCard from '../components/SectionCard';
+import Skin3D from '../components/Skin3D';
 import SkinMarket from '../components/SkinMarket';
-import { SkinCanvas } from '../components/SkinView';
 import { toastError, toastOk } from '../components/Toast';
 import {
+  capeUnlocked,
   changeLocalPassword,
+  clearCape,
   deleteAccountEverywhere,
   deleteLocalUser,
+  getPhonk,
   listLocalUsers,
   logoutLocalUser,
+  playerCape,
   renameLocalUser,
+  setCape as saveCape,
   setGuestName,
+  setPhonk,
   setSkinModel,
   switchLocalUser,
+  unlockCape,
 } from '../api';
 import { loadImage, loadSkin, readDataUrl, saveSkin, syncSkin } from '../skin';
+import { loadUiPrefs, PHONK_TRACK, saveUiPrefs, UI_PREFS_EVENT, type UiPrefs } from '../uiPrefs';
 import type { AuthStatus, GuestProfile, UserInfo } from '../types';
+
+const capeUrl = (png: number[]): string => {
+  let binary = '';
+  for (const byte of png) binary += String.fromCharCode(byte);
+  return `data:image/png;base64,${btoa(binary)}`;
+};
 
 interface Props {
   user: UserInfo;
@@ -30,6 +46,10 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
   const [users, setUsers] = useState<UserInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [skin, setSkin] = useState(() => loadSkin(user.id));
+  const [cape, setCape] = useState<string | null>(null);
+  /** Catalog file of the worn cape; null when it is a custom upload. */
+  const [capeFile, setCapeFile] = useState<string | null>(null);
+  const [capeOwned, setCapeOwned] = useState(false);
   // A skin being tried on; nothing is saved until «Надеть».
   const [preview, setPreview] = useState<string | null>(null);
   const [guestName, setGuestNameValue] = useState('');
@@ -42,6 +62,10 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
   const [deleteConfirm, setDeleteConfirm] = useState('');
   const [deletePass, setDeletePass] = useState('');
   const [tab, setTab] = useState('nick');
+  const [phonk, setPhonkState] = useState(() => loadUiPrefs().phonk);
+
+  // Music preferences from before phonk mode, restored when it is switched off.
+  const PHONK_BACKUP = 'nextcraft.phonk-backup';
 
   const refresh = useCallback(() => {
     listLocalUsers().then(setUsers).catch(() => setUsers([]));
@@ -49,6 +73,55 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
 
   useEffect(refresh, [refresh]);
   useEffect(() => setGuestNameValue(guest?.name ?? ''), [guest?.name]);
+  useEffect(() => {
+    playerCape()
+      .then((png) => setCape(png?.length ? capeUrl(png) : null))
+      .catch(() => {});
+    capeUnlocked()
+      .then(setCapeOwned)
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    const sync = () => setPhonkState(loadUiPrefs().phonk);
+    window.addEventListener(UI_PREFS_EVENT, sync);
+    return () => window.removeEventListener(UI_PREFS_EVENT, sync);
+  }, []);
+  useEffect(() => {
+    // The Rust flag is the source the launch path reads; on first load after
+    // an update it may differ from the saved prefs, so Rust wins.
+    getPhonk()
+      .then((on) => {
+        if (on !== loadUiPrefs().phonk) saveUiPrefs({ ...loadUiPrefs(), phonk: on });
+      })
+      .catch(() => {});
+  }, []);
+
+  const togglePhonk = async (on: boolean) => {
+    const prefs = loadUiPrefs();
+    let next: UiPrefs;
+    if (on) {
+      localStorage.setItem(
+        PHONK_BACKUP,
+        JSON.stringify({ music: prefs.music, musicVolume: prefs.musicVolume, musicMode: prefs.musicMode, musicTrack: prefs.musicTrack }),
+      );
+      next = { ...prefs, phonk: true, music: true, musicMode: 'repeat', musicTrack: PHONK_TRACK };
+    } else {
+      let prev: Partial<UiPrefs> = {};
+      try {
+        prev = JSON.parse(localStorage.getItem(PHONK_BACKUP) ?? '{}') as Partial<UiPrefs>;
+      } catch {
+        prev = {};
+      }
+      next = { ...prefs, ...prev, phonk: false };
+    }
+    saveUiPrefs(next);
+    try {
+      await setPhonk(on);
+      toastOk(on ? 'Phonk режим: включён' : 'Phonk режим: выключен');
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
 
   const act = async (fn: () => Promise<unknown>, okMessage: string) => {
     setBusy(true);
@@ -89,6 +162,59 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
         throw new Error('скин должен быть PNG размером 64×64 или 64×32');
       }
       chooseSkin(url);
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
+
+  const uploadCape = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const url = await readDataUrl(file);
+      await loadImage(url);
+      const bytes = Uint8Array.from(atob(url.split(',')[1]), (c) => c.charCodeAt(0));
+      await saveCape(Array.from(bytes));
+      setCape(url);
+      setCapeFile(null);
+      toastOk('Плащ надет: появится при следующем запуске игры');
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
+
+  const tryCape = async (file: string) => {
+    try {
+      const response = await fetch(`/capes/${file}`);
+      if (!response.ok) throw new Error(`не найден файл плаща: ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      await saveCape(Array.from(bytes));
+      setCape(`/capes/${file}`);
+      setCapeFile(file);
+      toastOk('Плащ примерен');
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
+
+  const buyCapes = async () => {
+    try {
+      // Test purchase: the real shop flow is still in development.
+      await unlockCape();
+      setCapeOwned(true);
+      toastOk('Функция плащей активирована (тестовая покупка)');
+    } catch (err) {
+      toastError(String(err));
+    }
+  };
+
+  const removeCape = async () => {
+    try {
+      await clearCape();
+      setCape(null);
+      setCapeFile(null);
+      toastOk('Плащ снят');
     } catch (err) {
       toastError(String(err));
     }
@@ -159,17 +285,14 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
       <header className="page-header">
         <div>
           <h1>Аккаунт</h1>
-          <p className="muted">
-            {user.username} · {user.isGuest ? 'гостевой режим' : user.online ? 'аккаунт NextCraft' : 'локальная учётная запись'}
-          </p>
+          <p className="muted">{user.username}</p>
         </div>
       </header>
 
       <section className="section-card profile">
         <div className="profile__skin">
           <div className="skin-picker__preview">
-            <SkinCanvas skin={preview ?? skin} size={72} slim={user.skinModel === 'alex'} />
-            <SkinCanvas skin={preview ?? skin} size={72} back slim={user.skinModel === 'alex'} />
+            <Skin3D skin={preview ?? skin} cape={cape} slim={user.skinModel === 'alex'} />
           </div>
           <div className="choices" role="group" aria-label="Форма скина">
             {(['steve', 'alex'] as const).map((model) => (
@@ -357,8 +480,80 @@ export default function AccountPage({ user, guest, auth, onGuestChanged, onUserC
               </p>
             </div>
           )}
+
+          <div className="phonk-toggle">
+            <span className="phonk-toggle__label">
+              <strong>#PHONKMODE</strong>
+            </span>
+            <input
+              type="checkbox"
+              className="switch"
+              checked={phonk}
+              onChange={(e) => void togglePhonk(e.target.checked)}
+            />
+          </div>
         </div>
       </section>
+
+      <FriendsSection online={user.online && !user.isGuest} />
+
+      <SectionCard
+        title="Плащ"
+        description="Примеряйте плащи бесплатно — в игре плащ появится, если функция куплена."
+      >
+        <div className="settings-row">
+          <span>
+            {capeOwned ? (
+              <span className="badge badge--ok">Куплено</span>
+            ) : (
+              <span className="badge badge--warn">Платная функция</span>
+            )}{' '}
+            {cape ? (
+              <span className="cape-crop cape-crop--card">
+                <img src={cape} alt="Плащ" />
+              </span>
+            ) : (
+              <span className="muted">Плащ не выбран</span>
+            )}
+          </span>
+          <span style={{ display: 'flex', gap: 8 }}>
+            {!capeOwned && (
+              <button type="button" className="button button--primary button--sm" onClick={buyCapes}>
+                Купить
+              </button>
+            )}
+            <label className="button button--ghost button--sm" title="PNG 64×32">
+              {cape ? 'Заменить плащ' : 'Загрузить плащ'}
+              <input type="file" accept="image/png" hidden onChange={uploadCape} />
+            </label>
+            {cape && (
+              <button type="button" className="button button--danger button--sm" onClick={removeCape}>
+                Снять
+              </button>
+            )}
+          </span>
+        </div>
+        {!capeOwned && cape && (
+          <p className="muted">Плащ примерен, но в игре не появится — функция не куплена.</p>
+        )}
+        <p className="muted" style={{ marginBottom: 4 }}>Каталог плащей — нажмите, чтобы примерить:</p>
+        <CapeMarket wornFile={capeFile} onTryOn={tryCape} />
+      </SectionCard>
+
+      <SectionCard
+        title="Магазин NextCraft"
+        description="Плащи, скины, облачное хранилище и другие услуги — как в магазине на сайте."
+      >
+        <div className="settings-row">
+          <span>
+            <span className="badge badge--warn">В разработке</span> Магазин скоро появится — следите
+            за обновлениями лаунчера.
+          </span>
+          <button type="button" className="button button--ghost button--sm" disabled>
+            Открыть
+          </button>
+        </div>
+      </SectionCard>
 
       <SectionCard
         title="Облачное хранилище"

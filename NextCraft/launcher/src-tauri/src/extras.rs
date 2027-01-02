@@ -281,6 +281,45 @@ pub fn skin_path(user_root: &Path) -> PathBuf {
     user_root.join("skin.png")
 }
 
+pub fn cape_path(user_root: &Path) -> PathBuf {
+    user_root.join("cape.png")
+}
+
+fn cape_entitlement_path(user_root: &Path) -> PathBuf {
+    user_root.join("cape-unlocked.flag")
+}
+
+/// The cape feature is a paid extra: the flag is dropped by the shop once the
+/// account owns it. Capes can be tried on freely; the game only gets one when
+/// the flag exists.
+pub fn cape_unlocked(user_root: &Path) -> bool {
+    cape_entitlement_path(user_root).is_file()
+}
+
+pub fn unlock_cape_feature(user_root: &Path) -> std::io::Result<()> {
+    fs::write(cape_entitlement_path(user_root), b"on")
+}
+
+/// Copies the user's cape PNG next to the game as `nextcraft-cape.png` — the
+/// skin-model mod registers it as the player's cape texture at startup.
+/// Removes the file when no cape is chosen or the feature is not owned.
+pub fn apply_cape(game_dir: &Path, user_root: &Path) -> Result<(), String> {
+    let target = game_dir.join("nextcraft-cape.png");
+    if !cape_unlocked(user_root) {
+        let _ = fs::remove_file(&target);
+        return Ok(());
+    }
+    match fs::read(cape_path(user_root)) {
+        Ok(png) if !png.is_empty() => {
+            fs::write(&target, png).map_err(|e| format!("cape file: {e}"))
+        }
+        _ => {
+            let _ = fs::remove_file(&target);
+            Ok(())
+        }
+    }
+}
+
 /// Writes the chosen skin model for the NextCraft skin-model mod, which reads
 /// `nextcraft-skin-model.txt` in the game directory at startup.
 pub fn apply_skin_model(game_dir: &Path, user_root: &Path) -> Result<(), String> {
@@ -336,7 +375,16 @@ pub fn apply_skin(game_dir: &Path, user_root: &Path) -> Result<(), String> {
 }
 
 const MENU_PACK: &str = "nextcraft_menu.zip";
+const PHONK_PACK: &str = "nextcraft_phonk.zip";
 const BLUR_META: &str = "{\n  \"texture\": {\n    \"blur\": true\n  }\n}\n";
+
+/// The phonk flag lives next to `data/` so the UI toggle survives restarts
+/// and the launch path does not need the frontend state.
+fn phonk_enabled() -> bool {
+    crate::paths::data_root()
+        .map(|root| root.join("phonk.flag").is_file())
+        .unwrap_or(false)
+}
 
 /// Replaces the main-menu title ("MINECRAFT" -> "NEXTCRAFT"), its edition
 /// subtitle, the rotating panorama background and the splash texts. Always
@@ -383,7 +431,50 @@ pub fn apply_menu(game_dir: &Path) -> Result<(), String> {
     ]}});
     add("assets/minecraft/sounds.json", sounds.to_string().as_bytes())?;
     zip.finish().map_err(|e| format!("menu pack: {e}"))?;
-    enable_pack(&game_dir.join("options.txt"), MENU_PACK).map_err(io)
+    enable_pack(&game_dir.join("options.txt"), MENU_PACK).map_err(io)?;
+
+    // Phonk mode: a purple recolour of the same menu pack, enabled on top of
+    // it so the title, panorama and splashes go violet. Removed when off.
+    if phonk_enabled() {
+        let mut zip = zip::ZipWriter::new(fs::File::create(dir.join(PHONK_PACK)).map_err(io)?);
+        let options = zip::write::SimpleFileOptions::default();
+        let mut add = |name: &str, bytes: &[u8]| -> Result<(), String> {
+            zip.start_file(name, options).map_err(|e| format!("phonk pack: {e}"))?;
+            zip.write_all(bytes).map_err(io)
+        };
+        let meta = json!({ "pack": {
+            "pack_format": 34,
+            "supported_formats": [15, 99],
+            "description": "NextCraft: #PHONKMODE"
+        }});
+        add("pack.mcmeta", meta.to_string().as_bytes())?;
+        let title = "assets/minecraft/textures/gui/title";
+        add(&format!("{title}/minecraft.png"), include_bytes!("../resources/menu-phonk/minecraft.png"))?;
+        add(&format!("{title}/minceraft.png"), include_bytes!("../resources/menu-phonk/minceraft.png"))?;
+        add(&format!("{title}/edition.png"), include_bytes!("../resources/menu-phonk/edition.png"))?;
+        add(&format!("{title}/mojangstudios.png"), include_bytes!("../resources/menu-phonk/mojangstudios.png"))?;
+        for name in ["minecraft", "minceraft", "edition"] {
+            add(&format!("{title}/{name}.png.mcmeta"), BLUR_META.as_bytes())?;
+        }
+        for i in 0..6 {
+            let (name, bytes): (&str, &[u8]) = match i {
+                0 => ("panorama_0.png", include_bytes!("../resources/menu-phonk/panorama_0.png")),
+                1 => ("panorama_1.png", include_bytes!("../resources/menu-phonk/panorama_1.png")),
+                2 => ("panorama_2.png", include_bytes!("../resources/menu-phonk/panorama_2.png")),
+                3 => ("panorama_3.png", include_bytes!("../resources/menu-phonk/panorama_3.png")),
+                4 => ("panorama_4.png", include_bytes!("../resources/menu-phonk/panorama_4.png")),
+                _ => ("panorama_5.png", include_bytes!("../resources/menu-phonk/panorama_5.png")),
+            };
+            add(&format!("{title}/background/{name}"), bytes)?;
+        }
+        add("assets/minecraft/texts/splashes.txt", include_bytes!("../resources/menu-phonk/splashes.txt"))?;
+        zip.finish().map_err(|e| format!("phonk pack: {e}"))?;
+        enable_pack(&game_dir.join("options.txt"), PHONK_PACK).map_err(io)?;
+    } else {
+        let _ = fs::remove_file(dir.join(PHONK_PACK));
+        disable_pack(&game_dir.join("options.txt"), PHONK_PACK).map_err(io)?;
+    }
+    Ok(())
 }
 
 fn enable_pack(options: &Path, pack: &str) -> std::io::Result<()> {
@@ -404,6 +495,27 @@ fn enable_pack(options: &Path, pack: &str) -> std::io::Result<()> {
         Some(i) => lines[i] = line,
         None => lines.push(line),
     }
+    fs::write(options, lines.join("\n") + "\n")
+}
+
+fn disable_pack(options: &Path, pack: &str) -> std::io::Result<()> {
+    let text = match fs::read_to_string(options) {
+        Ok(text) => text,
+        Err(_) => return Ok(()),
+    };
+    let entry = format!("file/{pack}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(index) = lines.iter().position(|l| l.starts_with("resourcePacks:")) else {
+        return Ok(());
+    };
+    let mut packs: Vec<String> = serde_json::from_str(&lines[index]["resourcePacks:".len()..])
+        .unwrap_or_default();
+    let before = packs.len();
+    packs.retain(|p| p != &entry);
+    if packs.len() == before {
+        return Ok(());
+    }
+    lines[index] = format!("resourcePacks:{}", json!(packs));
     fs::write(options, lines.join("\n") + "\n")
 }
 

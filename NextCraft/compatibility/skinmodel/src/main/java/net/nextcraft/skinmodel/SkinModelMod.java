@@ -1,20 +1,25 @@
 package net.nextcraft.skinmodel;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.player.PlayerRenderer;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.resources.PlayerSkin;
 import net.minecraft.network.chat.contents.TranslatableContents;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import org.slf4j.Logger;
@@ -37,13 +42,18 @@ public class SkinModelMod {
     public static final String MODID = "nextcraft_skinmodel";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final String PREF_FILE = "nextcraft-skin-model.txt";
+    private static final String CAPE_FILE = "nextcraft-cape.png";
+    private static final ResourceLocation CAPE_LOC = ResourceLocation.fromNamespaceAndPath(MODID, "cape");
 
     private final boolean slim;
+    private boolean capeDone;
+    private Boolean capePresent;
 
     public SkinModelMod(IEventBus modEventBus) {
         this.slim = readPreference();
         modEventBus.addListener(this::onAddLayers);
         NeoForge.EVENT_BUS.addListener(this::onTitleScreenInit);
+        NeoForge.EVENT_BUS.addListener(this::onClientTick);
         LOGGER.info("NextCraft skin model preference: {}", slim ? "alex" : "steve");
     }
 
@@ -64,6 +74,55 @@ public class SkinModelMod {
                     LOGGER.info("NextCraft: hid the title screen button {}", key.getKey());
                 }
             }
+        }
+    }
+
+    /**
+     * Wears the cape PNG the launcher dropped as {@code nextcraft-cape.png} in
+     * the game directory. Registered as a dynamic texture and patched into the
+     * local player's {@link PlayerInfo} skin once the player exists.
+     */
+    private void onClientTick(ClientTickEvent.Post event) {
+        if (capeDone) return;
+        Path file = FMLPaths.GAMEDIR.get().resolve(CAPE_FILE);
+        if (capePresent == null) {
+            capePresent = Files.isRegularFile(file);
+            if (!capePresent) {
+                capeDone = true;
+                return;
+            }
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) return;
+        PlayerInfo info = mc.getConnection().getPlayerInfo(mc.player.getUUID());
+        if (info == null) return;
+        PlayerSkin current = info.getSkin();
+        if (CAPE_LOC.equals(current.capeTexture())) {
+            capeDone = true;
+            return;
+        }
+        try {
+            if (mc.getTextureManager().getTexture(CAPE_LOC, null) == null) {
+                try (var in = Files.newInputStream(file)) {
+                    mc.getTextureManager().register(CAPE_LOC, new DynamicTexture(NativeImage.read(in)));
+                }
+            }
+            Field field = PlayerInfo.class.getDeclaredField("skin");
+            field.setAccessible(true);
+            field.set(
+                    info,
+                    new PlayerSkin(
+                            current.texture(),
+                            current.textureUrl(),
+                            CAPE_LOC,
+                            CAPE_LOC,
+                            current.model(),
+                            current.secure()));
+            capeDone = true;
+            LOGGER.info("NextCraft: cape applied");
+        } catch (Throwable throwable) {
+            LOGGER.error("NextCraft: failed to apply the cape", throwable);
+            capeDone = true;
         }
     }
 

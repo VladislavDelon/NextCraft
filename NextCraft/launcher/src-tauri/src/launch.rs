@@ -1088,6 +1088,9 @@ impl LaunchManager {
             if let Err(error) = crate::extras::apply_skin_model(&plan.cwd, &user_root) {
                 tracing::warn!("{error}");
             }
+            if let Err(error) = crate::extras::apply_cape(&plan.cwd, &user_root) {
+                tracing::warn!("{error}");
+            }
             if matches!(instance.loader_type, Some(LoaderType::NeoForge)) {
                 if let Err(error) = crate::extras::apply_skin_mod(&plan.cwd) {
                     tracing::warn!("{error}");
