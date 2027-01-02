@@ -33,8 +33,25 @@ cd NextCraft
 - `NextCraft/engine/` — собственный воксельный движок (Rust, wgpu)
 - `NextCraft/bridge/` — мост Java ↔ Rust (JNI)
 - `NextCraft/compatibility/` — модуль NeoForge для Minecraft 1.21.1
+- `mobile/` — мобильное приложение аккаунта (Expo, React Native, TypeScript)
 
 Подробности по движку и мосту: `NextCraft/AGENTS.md`.
+
+## Мобильное приложение
+
+Мобильный клиент в `mobile/` работает с production API
+`https://nextcraft-api.vladdelon2-0.workers.dev` и поддерживает вход,
+регистрацию, просмотр аккаунта, выбор формы скина Steve/Alex, смену пароля
+и выход из аккаунта.
+
+```sh
+cd mobile
+npm install
+npm run start
+```
+
+Для проверки на телефоне установи Expo Go и отсканируй QR-код из Expo CLI.
+Проверки кода: `npm run typecheck` и `npm run lint`.
 
 ## Релизы и обновления
 
