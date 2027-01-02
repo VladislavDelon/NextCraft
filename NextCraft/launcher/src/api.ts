@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { toastOk } from './components/Toast';
 import type {
   AppInfo,
   AuthStatus,
@@ -183,11 +184,34 @@ export function openLoginPage(): Promise<void> {
   return invoke<void>('open_login_page');
 }
 
+/** Watches a fresh launch until the game reports the main menu, then toasts
+ * the real spawn-to-menu time — that's the number launch tuning lives by. */
+function watchMenuSeconds(instanceId: string) {
+  let polls = 0;
+  const tick = () => {
+    gameStatus(instanceId)
+      .then((status) => {
+        if (!status) return;
+        if (status.menu_secs != null) {
+          toastOk(`Меню игры через ${status.menu_secs.toFixed(0)} с после запуска`);
+          return;
+        }
+        if (status.running && ++polls < 150) window.setTimeout(tick, 2000);
+      })
+      .catch(() => {});
+  };
+  window.setTimeout(tick, 2000);
+}
+
 export function launchGame(instanceId: string, world?: string | null): Promise<LaunchInfo> {
   // Missing libraries would crash the game; offline launches skip the check.
   return repairMods(instanceId)
     .catch(() => [])
-    .then(() => invoke<LaunchInfo>('launch_game', { instanceId, world: world ?? null }));
+    .then(() => invoke<LaunchInfo>('launch_game', { instanceId, world: world ?? null }))
+    .then((info) => {
+      watchMenuSeconds(instanceId);
+      return info;
+    });
 }
 
 export function gameStatus(instanceId: string): Promise<GameStatus | null> {

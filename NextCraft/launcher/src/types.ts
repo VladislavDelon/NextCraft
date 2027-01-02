@@ -194,6 +194,8 @@ export interface GameStatus {
   exit_code: number | null;
   started_at: string | null;
   log_path: string | null;
+  /** Seconds from spawn to the main menu, once the game log reports it. */
+  menu_secs: number | null;
 }
 
 export interface GameDiagnostics {

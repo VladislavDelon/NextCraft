@@ -1273,6 +1273,47 @@ impl InstallManager {
         }
     }
 
+    /// Cheap marker check: did this instance's launch files already pass a
+    /// full integrity verification, and does the marker still match the
+    /// installed client hash? Parses only the version JSON — launch_game uses
+    /// this to skip the heavyweight report on every start.
+    pub fn is_verified(&self, instance_id: &str) -> bool {
+        let store = InstanceStore::new(self.instances_dir());
+        let Ok(instance) = store.get(instance_id) else {
+            return false;
+        };
+        if instance.game_type != GameType::MinecraftOriginal {
+            return false;
+        }
+        let Some(version) = instance.minecraft_version.clone() else {
+            return false;
+        };
+        let version_dir = self.versions_dir(&version);
+        let Ok(version_json) = serde_json::from_slice::<Value>(
+            &fs::read(version_dir.join(format!("{version}.json"))).unwrap_or_default(),
+        ) else {
+            return false;
+        };
+        let Ok((client_sha1, _, _)) = minecraft::client_download(&version_json) else {
+            return false;
+        };
+        let loader_profile_id = match instance.loader_type {
+            Some(LoaderType::NeoForge) => instance
+                .loader_version
+                .clone()
+                .map(|v| format!("neoforge-{v}")),
+            Some(LoaderType::Fabric) => instance
+                .loader_version
+                .clone()
+                .map(|v| fabric::profile_id(&v, SUPPORTED_VERSION)),
+            _ => None,
+        };
+        let marker_id = loader_profile_id.unwrap_or(version);
+        fs::read_to_string(version_dir.join(format!("nc-verify-{marker_id}")))
+            .map(|text| text.trim() == client_sha1)
+            .unwrap_or(false)
+    }
+
     pub fn verify_instance(&self, instance_id: &str) -> Result<VerifyReport, String> {
         let store = InstanceStore::new(self.instances_dir());
         let instance = store.get(instance_id)?;
@@ -1324,19 +1365,37 @@ impl InstallManager {
                 .map_err(|error| format!("loader profile is not installed: {error}"))?;
         }
 
+        let (client_sha1, _url, client_size) = minecraft::client_download(&version_json)?;
+        let verified_marker = version_dir.join(format!(
+            "nc-verify-{}",
+            loader_profile_id.clone().unwrap_or_else(|| version.clone())
+        ));
+        let verified = fs::read_to_string(&verified_marker)
+            .map(|text| text.trim() == client_sha1)
+            .unwrap_or(false);
+
         let mut checked = 0usize;
         let mut missing = 0usize;
         let mut corrupt = 0usize;
         let mut check = |path: &Path, sha1: &str, size: u64| {
             checked += 1;
+            let intact = fs::metadata(path)
+                .map(|meta| {
+                    meta.is_file()
+                        && if verified {
+                            meta.len() == size
+                        } else {
+                            download::verify_file(path, sha1, size)
+                        }
+                })
+                .unwrap_or(false);
             if !path.exists() {
                 missing += 1;
-            } else if !download::verify_file(path, sha1, size) {
+            } else if !intact {
                 corrupt += 1;
             }
         };
 
-        let (client_sha1, _url, client_size) = minecraft::client_download(&version_json)?;
         check(&version_dir.join("client.jar"), &client_sha1, client_size);
 
         // Only NeoForge produces a profile game jar; Fabric launches with
@@ -1369,12 +1428,17 @@ impl InstallManager {
             let dest = self.assets_objects_dir().join(prefix).join(&object.hash);
             if !dest.exists() {
                 missing += 1;
-            } else if download::sha1_file(&dest)
-                .map(|actual| !actual.eq_ignore_ascii_case(&object.hash))
-                .unwrap_or(true)
+            } else if !verified
+                && download::sha1_file(&dest)
+                    .map(|actual| !actual.eq_ignore_ascii_case(&object.hash))
+                    .unwrap_or(true)
             {
                 corrupt += 1;
             }
+        }
+
+        if !verified && missing == 0 && corrupt == 0 {
+            let _ = fs::write(&verified_marker, format!("{client_sha1}\n"));
         }
 
         Ok(VerifyReport {

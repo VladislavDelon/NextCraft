@@ -266,9 +266,12 @@ export default function HomePage({ onNavigate }: Props) {
             </button>
             {showNotifications && (
               <div className="notifications__list">
-                {notifications.length === 0 && <p className="muted">Уведомлений пока нет.</p>}
+                <p className="notifications__title">Уведомления</p>
+                {notifications.length === 0 && (
+                  <p className="muted">Новых уведомлений нет — все события лаунчера будут появляться здесь.</p>
+                )}
                 {notifications.map((n) => (
-                  <p key={n.id}>{n.text}</p>
+                  <p key={n.id} className="notifications__item">{n.text}</p>
                 ))}
               </div>
             )}

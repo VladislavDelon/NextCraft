@@ -428,12 +428,17 @@ pub fn launch_game(
     launches: State<'_, LaunchManager>,
     auth: State<'_, AuthManager>,
 ) -> Result<LaunchInfo, String> {
-    let report = installs.verify_instance(&instance_id)?;
-    if !report.ok {
-        return Err(format!(
-            "installed files failed verification (missing={}, corrupt={}); reinstall Minecraft",
-            report.missing, report.corrupt
-        ));
+    // A profile that already passed full integrity verification skips the
+    // heavyweight report — launch()'s own check_installed still guards the
+    // actual spawn, this report exists to catch breakage early.
+    if !installs.is_verified(&instance_id) {
+        let report = installs.verify_instance(&instance_id)?;
+        if !report.ok {
+            return Err(format!(
+                "installed files failed verification (missing={}, corrupt={}); reinstall Minecraft",
+                report.missing, report.corrupt
+            ));
+        }
     }
     let session = match auth.session() {
         Ok(session) => session,
@@ -453,7 +458,12 @@ pub fn launch_game(
             MinecraftSession::offline(&name)
         }
     };
-    let info = launches.launch(&instance_id, &session, world.as_deref())?;
+    let info = launches
+        .launch(&instance_id, &session, world.as_deref())
+        .map_err(|error| {
+            warn!("launch_game -> launch failed for {instance_id}: {error}");
+            error
+        })?;
     info!("launch_game -> pid {} for {}", info.pid, instance_id);
     Ok(info)
 }

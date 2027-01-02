@@ -630,6 +630,8 @@ button:focus-visible,
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 12px;
+  position: relative;
+  z-index: 40;
 }
 
 .home-header h1 {
@@ -677,18 +679,37 @@ button:focus-visible,
 
 .notifications__list {
   position: absolute;
-  right: 0;
+  left: 0;
   top: 44px;
-  z-index: 30;
+  z-index: 60;
   width: 280px;
   max-height: 260px;
   overflow: auto;
-  padding: 4px 14px;
+  padding: 4px 14px 8px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--card);
   box-shadow: var(--shadow-lg);
   font-size: 0.8125rem;
+}
+
+.notifications__title {
+  margin: 4px 0 2px;
+  font-weight: 700;
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+
+.notifications__list .muted {
+  margin: 4px 0 6px;
+  line-height: 1.45;
+}
+
+.notifications__item {
+  margin: 6px 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  line-height: 1.4;
 }
 
 .page > .hero {

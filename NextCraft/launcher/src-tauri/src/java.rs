@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use walkdir::WalkDir;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,17 +189,40 @@ pub fn detect_java(java_dir: &Path, required_major: u32) -> Vec<JavaInfo> {
     found
 }
 
+/// Probing `java -version` boots a whole JVM (~seconds on a busy machine), so
+/// validated manual paths are memoized. The cache key includes the binary's
+/// mtime — swapping the executable re-probes automatically.
+fn validated_cache() -> &'static Mutex<HashMap<String, (u64, JavaInfo)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (u64, JavaInfo)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn validate_java_path(path: &str, required_major: u32) -> Result<JavaInfo, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("java path is empty".to_string());
     }
     let candidate = PathBuf::from(trimmed);
-    if !candidate.exists() {
+    let stamp = std::fs::metadata(&candidate)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| dur.as_secs());
+    if stamp.is_none() {
         return Err(format!("java executable does not exist: {trimmed}"));
     }
-    java_info(candidate, "manual", false, required_major)
-        .ok_or_else(|| format!("could not determine Java version for {trimmed}"))
+    if let Some(hit) = validated_cache().lock().expect("java cache lock").get(trimmed) {
+        if hit.0 == stamp.unwrap_or(0) {
+            return Ok(hit.1.clone());
+        }
+    }
+    let info = java_info(candidate, "manual", false, required_major)
+        .ok_or_else(|| format!("could not determine Java version for {trimmed}"))?;
+    validated_cache()
+        .lock()
+        .expect("java cache lock")
+        .insert(trimmed.to_string(), (stamp.unwrap_or(0), info.clone()));
+    Ok(info)
 }
 
 #[cfg(test)]

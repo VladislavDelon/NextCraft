@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 const SUPPORTED_VERSION: &str = "1.21.1";
@@ -43,6 +43,9 @@ pub struct GameStatus {
     pub exit_code: Option<i32>,
     pub started_at: Option<String>,
     pub log_path: Option<String>,
+    /// Seconds from process spawn until the game log reported the main menu;
+    /// `None` while still loading or after a process adopted on restart.
+    pub menu_secs: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +66,13 @@ struct ProcSlot {
     log_path: PathBuf,
     game_dir: PathBuf,
     state_path: PathBuf,
+    /// Spawn instant for children launched by this process — `None` for
+    /// adopted games (their pre-restart boot time is unknown).
+    spawned: Option<Instant>,
+    /// Seconds to the main menu once the game log reports it.
+    menu_secs: Option<f64>,
+    /// Byte offset already scanned in the game log.
+    log_offset: u64,
 }
 
 /// Persisted next to `instance.json` so a restarted launcher can find and
@@ -346,6 +356,44 @@ fn inject_fast_start(
         }
     }
     args.splice(1..1, flags);
+}
+
+/// Forces `earlyWindowProvider = "dummyprovider"` in `config/fml.toml` of the
+/// instance's game dir so NeoForge skips its early progress window. FML
+/// writes its own defaults into the file on first boot, so an existing key
+/// is rewritten, not skipped.
+fn disable_early_window(game_dir: &Path) -> Result<(), String> {
+    let config_dir = game_dir.join("config");
+    fs::create_dir_all(&config_dir)
+        .map_err(|error| format!("failed to create {}: {error}", config_dir.display()))?;
+    let path = config_dir.join("fml.toml");
+    let mut content = fs::read_to_string(&path).unwrap_or_default();
+    if content
+        .lines()
+        .any(|line| line.trim().starts_with("earlyWindowProvider"))
+    {
+        content = content
+            .lines()
+            .map(|line| {
+                if line.trim().starts_with("earlyWindowProvider") {
+                    "earlyWindowProvider = \"dummyprovider\""
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+    } else {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str("earlyWindowProvider = \"dummyprovider\"\n");
+    }
+    fs::write(&path, content)
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))
 }
 
 const PREWARM_LIMIT_BYTES: u64 = 1024 * 1024 * 1024;
@@ -648,6 +696,9 @@ impl LaunchManager {
                         log_path: game_dir.join("logs").join(LOG_FILE_NAME),
                         game_dir,
                         state_path: state_path.clone(),
+                        spawned: None,
+                        menu_secs: None,
+                        log_offset: 0,
                     }));
                     self.inner
                         .processes
@@ -733,6 +784,13 @@ impl LaunchManager {
             log_path: plan.log_path.clone(),
             game_dir: plan.cwd.clone(),
             state_path: self.state_path(instance_id),
+            spawned: Some(Instant::now()),
+            menu_secs: None,
+            // The log is append-mode across launches — scan only what this
+            // run writes, or a stale marker reports a bogus instant time.
+            log_offset: fs::metadata(&plan.log_path)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
         }));
         self.persist_process(instance_id, pid, &plan.cwd);
         crate::sessions::record_start(&self.user_root(), "minecraft", instance_id, pid);
@@ -1013,6 +1071,13 @@ impl LaunchManager {
             memory_mb,
             &user_jvm_args,
         );
+        // NeoForge's early loading window ("Scanning mod candidates") is
+        // hidden via fml.toml — the game's own window opens when ready.
+        if matches!(instance.loader_type, Some(LoaderType::NeoForge)) {
+            if let Err(error) = disable_early_window(&plan.cwd) {
+                tracing::warn!("{error}");
+            }
+        }
         // A broken branding pack must not stop the game from starting.
         if let Err(error) = crate::extras::apply_menu(&plan.cwd) {
             tracing::warn!("{error}");
@@ -1050,6 +1115,7 @@ impl LaunchManager {
             exit_code: guard.exit_code,
             started_at: Some(guard.started_at.clone()),
             log_path: Some(guard.log_path.display().to_string()),
+            menu_secs: guard.menu_secs,
         })
     }
 
@@ -1288,10 +1354,50 @@ fn list_crash_reports(game_dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Log lines that mean "the main menu is on screen". ModernFix prints its
+/// own boot-time report (`Game took N seconds`); without it the end of the
+/// first resource reload (the blocks atlas) and the sound engine start are
+/// the last lines before the title screen renders.
+const MENU_MARKERS: [&str; 3] = ["Game took", "atlas/blocks.png", "Sound engine started"];
+
+/// Incrementally scans the game log for a menu marker. Runs on the process
+/// watcher's tick until the first hit; keeps a small overlap so a marker
+/// straddling two reads is still found.
+fn scan_menu_marker(guard: &mut ProcSlot) {
+    let Some(spawned) = guard.spawned else {
+        return;
+    };
+    let Ok(len) = fs::metadata(&guard.log_path).map(|meta| meta.len()) else {
+        return;
+    };
+    if len <= guard.log_offset {
+        return;
+    }
+    let start = guard.log_offset.saturating_sub(256);
+    let Ok(mut file) = fs::File::open(&guard.log_path) else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return;
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return;
+    }
+    guard.log_offset = len;
+    let text = String::from_utf8_lossy(&buf);
+    if MENU_MARKERS.iter().any(|marker| text.contains(marker)) {
+        guard.menu_secs = Some(spawned.elapsed().as_secs_f64());
+    }
+}
+
 fn watch_process(slot: Arc<Mutex<ProcSlot>>, data_root: PathBuf) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(500));
         let mut guard = slot.lock().expect("slot lock");
+        if guard.menu_secs.is_none() {
+            scan_menu_marker(&mut guard);
+        }
         if let Some(child) = guard.child.as_mut() {
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -1456,6 +1562,9 @@ pub(crate) fn spawn_for_test(
         log_path: log_path.to_path_buf(),
         game_dir: PathBuf::from("test-game-dir"),
         state_path: manager.state_path(instance_id),
+        spawned: None,
+        menu_secs: None,
+        log_offset: 0,
     }));
     manager
         .inner
@@ -2025,6 +2134,9 @@ mod tests {
             log_path: temp.path().join("log.txt"),
             game_dir: PathBuf::from("C:\\our\\game"),
             state_path: data_root.join("instances/inst-x/nextcraft-process.json"),
+            spawned: None,
+            menu_secs: None,
+            log_offset: 0,
         }));
         manager
             .inner
